@@ -1,0 +1,46 @@
+# Suno Exporter (Desktop)
+
+Portage Windows / macOS / Ubuntu de l'app Android [Suno Exporter](https://github.com/gringo1er-rgb/suno-exporter) — mêmes fonctions, mêmes règles de déchiffrement, interface en français.
+
+## Fonctions (reprises de l'Android, toutes validées)
+
+- **Connexion compte Suno** : coller le cookie `__session` (onglet Compte) — la valeur se récupère dans les outils développeur du navigateur sur suno.com. Échange automatique contre les JWT d'accès via Clerk, comme le site.
+- **Bibliothèque** : liste des médiathèques et de toutes les pistes, recherche, sélection multiple (Tout / Rien).
+- **Aperçu audio avant export** : bouton ▶ sur chaque piste (télécharge, déchiffre en cache, lit ; re-taper = stop).
+- **Export M4A + TXT** : droits Mango (`POST /api/mango/rights`), KEK = SHA-256 du JWT (repli `glt`), enveloppes AES-GCM, média AES-CTR ; sidecar TXT complet (artiste, tags, modèle, durée, paroles, prompt, URL de pochette).
+- **Nom des fichiers au choix** : Titre - Artiste / Titre seul / Artiste - Titre.
+- **Dossier de destination au choix** (par défaut `~/Downloads/SunoExport`).
+- **Conversion MP3** : ffmpeg (libmp3lame VBR q2, trame Xing), ID3v2.3 complet (TIT2, TPE1, TALB, TCON, TYER, USLT, APIC pochette frontale), pochette téléchargée (sidecar ou fiche clip si absente).
+- **Nettoyage automatique** : les `.m4a`/`.txt` sont supprimés quand le MP3 est créé sans erreur (case décochable dans Compte).
+- **Alerte de fin** : notification système + boîte de dialogue résumant erreurs éventuelles.
+- **Clic sur un MP3** : ouvre son dossier dans l'explorateur du système.
+
+## Prérequis d'exécution
+
+- **Ubuntu/Debian** : `ffmpeg` (le paquet `.deb` le déclare en dépendance).
+- **Windows** : ffmpeg inclus dans l'installeur.
+- **macOS** : ffmpeg inclus dans le `.app` (puce Apple Silicon).
+
+## Construction
+
+Nécessite le SDK .NET 8, `dpkg-deb`, `nsis` (`sudo apt install nsis`) et `unzip`.
+
+```bash
+dotnet publish -c Release -r linux-x64 --self-contained true -o publish/linux-x64
+dotnet publish -c Release -r win-x64   --self-contained true -o publish/win-x64
+dotnet publish -c Release -r osx-arm64 --self-contained true -o publish/osx-arm64
+
+bash packaging/build-deb.sh          # out/suno-exporter_1.0.0_1_amd64.deb
+FFMPEG_WIN_ZIP=/tmp/ffbin/ffmpeg-win.zip bash packaging/build-win.sh  # out/SunoExporter-1.0.0-win64-setup.exe
+FFMPEG_MAC_BIN=/tmp/ffbin/ffmpeg-mac-arm64 bash packaging/build-mac.sh # out/SunoExporter-1.0.0-macos-arm64.zip
+```
+
+Tests du cœur (crypto Mango, sidecar, ID3, durées) : `cd tests && dotnet run`.
+
+## macOS : première ouverture
+
+Le paquet n'est pas signé (pas de compte développeur Apple) : au premier lancement, **clic droit sur l'app → Ouvrir → Ouvrir** (ou `xattr -dr com.apple.quarantine SunoExporter.app`).
+
+## Licence
+
+MIT (code de l'app). ffmpeg est un logiciel tiers (LGPL/GPL selon build) téléchargé séparément.

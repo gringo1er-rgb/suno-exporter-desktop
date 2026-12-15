@@ -1,0 +1,213 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+
+namespace SunoExporter;
+
+/** Client de l'API studio Suno (portage de SunoApi.kt). */
+public class SunoApi
+{
+    public record Workspace(string Id, string Name, int ClipCount);
+    public record Clip(string Id, string Title, string Artist, string Tags, string Model, double Duration,
+                       string CreatedAt, string Prompt, string Lyrics, string ImageUrl, string WorkspaceId);
+
+    private const string ApiBase = "https://studio-api-prod.suno.com";
+    private const string Ua =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    private static readonly HttpClient Http = NewClient();
+    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
+
+    private static HttpClient NewClient()
+    {
+        var handler = new HttpClientHandler { AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate };
+        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(120) };
+    }
+
+    private static string BrowserToken()
+    {
+        var inner = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+            $"{{\"timestamp\":{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}}}"));
+        return $"{{\"token\":\"{inner}\"}}";
+    }
+
+    private static async Task<JsonElement> Request(string path, string? body = null)
+    {
+        var token = await ClerkAuth.AccessTokenAsync()
+            ?? throw new SunoException("Non connecté à Suno");
+        using var req = new HttpRequestMessage(body != null ? HttpMethod.Post : HttpMethod.Get, ApiBase + path);
+        req.Headers.Add("User-Agent", Ua);
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("*/*"));
+        req.Headers.Referrer = new Uri("https://suno.com/");
+        req.Headers.TryAddWithoutValidation("Origin", "https://suno.com");
+        req.Headers.TryAddWithoutValidation("device-id", Settings.Current.DeviceId);
+        req.Headers.TryAddWithoutValidation("browser-token", BrowserToken());
+        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
+        if (body != null) req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+        using var resp = await Http.SendAsync(req);
+        var text = await resp.Content.ReadAsStringAsync();
+        if (!resp.IsSuccessStatusCode)
+            throw new SunoException($"HTTP {(int)resp.StatusCode} sur {path}");
+        return JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "{}" : text).RootElement.Clone();
+    }
+
+    public async Task<List<Workspace>> WorkspacesAsync()
+    {
+        var outp = new List<Workspace>();
+        for (int page = 1; page <= 20; page++)
+        {
+            var data = await Request($"/api/project/me?page={page}&sort=created_at&show_trashed=false&exclude_shared=false");
+            var arr = data.TryGetProperty("projects", out var p) ? p
+                : data.TryGetProperty("data", out var d) && d.TryGetProperty("projects", out var p2) ? p2
+                : default;
+            if (arr.ValueKind != JsonValueKind.Array) break;
+            foreach (var o in arr.EnumerateArray())
+            {
+                var id = Str(o, "id").IfEmpty(Str(o, "project_id"));
+                if (id.Length == 0) continue;
+                outp.Add(new Workspace(id,
+                    Str(o, "name").IfEmpty(Str(o, "title").IfEmpty(id)),
+                    o.TryGetProperty("clip_count", out var cc) && cc.TryGetInt32(out var n) ? n : -1));
+            }
+            var total = data.TryGetProperty("num_total_results", out var t) && t.TryGetInt32(out var tv) ? tv : outp.Count;
+            if (arr.GetArrayLength() == 0 || outp.Count >= total) break;
+        }
+        return outp;
+    }
+
+    public async Task<(List<Clip> Clips, string? NextCursor)> FeedPageAsync(string workspaceId, string? cursor)
+    {
+        var filters = $"{{\"workspace\":{{\"presence\":\"True\",\"workspaceId\":\"{workspaceId}\"}}}}";
+        var body = $"{{\"cursor\":{(cursor == null ? "null" : JsonSerializer.Serialize(cursor))},\"limit\":100,\"filters\":{filters}}}";
+        var data = await Request("/api/feed/v3", body);
+        var root = data.TryGetProperty("data", out var inner) && inner.ValueKind == JsonValueKind.Object ? inner : data;
+        var clips = new List<Clip>();
+        void Collect(JsonElement arr)
+        {
+            if (arr.ValueKind != JsonValueKind.Array) return;
+            foreach (var e in arr.EnumerateArray())
+            {
+                var c = Normalize(e);
+                if (c != null) clips.Add(c);
+            }
+        }
+        if (root.TryGetProperty("clips", out var direct)) Collect(direct);
+        else if (root.TryGetProperty("entries", out var entries))
+            foreach (var e in entries.EnumerateArray())
+            {
+                if (e.TryGetProperty("clips", out var inner2)) Collect(inner2);
+                else { var c = Normalize(e); if (c != null) clips.Add(c); }
+            }
+        string? next = root.TryGetProperty("next_cursor", out var nc) && nc.ValueKind == JsonValueKind.String
+            ? nc.GetString() : null;
+        var hasMore = root.TryGetProperty("has_more", out var hm) && (hm.ValueKind == JsonValueKind.False || hm.GetString() == "False");
+        return (clips, hasMore ? null : next);
+    }
+
+    public async Task<Clip?> ClipAsync(string id)
+    {
+        try
+        {
+            var data = await Request($"/api/clip/{id}");
+            var root = data.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.Object ? d : data;
+            var raw = root.TryGetProperty("clip", out var c) && c.ValueKind == JsonValueKind.Object ? c : root;
+            return Normalize(raw);
+        }
+        catch { return null; }
+    }
+
+    public async Task<JsonElement> MangoRightsAsync(string clipId)
+    {
+        var body = $"{{\"content_params\":{{\"content_id\":\"{clipId}\",\"content_type\":\"clip\"}}}}";
+        var data = await Request("/api/mango/rights", body);
+        return data.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.Object ? d : data;
+    }
+
+    public async Task<byte[]> GetBytesAsync(string url)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.Add("User-Agent", Ua);
+        req.Headers.Referrer = new Uri("https://suno.com/");
+        using var resp = await Http.SendAsync(req);
+        if (!resp.IsSuccessStatusCode) throw new SunoException($"HTTP {(int)resp.StatusCode} sur le média");
+        return await resp.Content.ReadAsByteArrayAsync();
+    }
+
+    // ---- helpers de normalisation (miroir de normalize() côté Android) ----
+
+    private static string Str(JsonElement o, string key) =>
+        o.TryGetProperty(key, out var v) ? v.ValueKind switch
+        {
+            JsonValueKind.String => v.GetString() ?? "",
+            JsonValueKind.Number => v.ToString(),
+            _ => ""
+        } : "";
+
+    private static string IfEmpty(string s, string fallback) => string.IsNullOrWhiteSpace(s) ? fallback : s;
+
+    public static double ExtractDuration(JsonElement raw)
+    {
+        double? Parse(JsonElement v) => v.ValueKind switch
+        {
+            JsonValueKind.Number => v.TryGetDouble(out var d) && d > 0 ? d : null,
+            JsonValueKind.String => ParseString(v.GetString() ?? ""),
+            _ => null
+        };
+        static double? ParseString(string s)
+        {
+            s = s.Trim();
+            if (s.Contains(':'))
+            {
+                var p = s.Split(':').Select(x => int.TryParse(x, out var i) ? i : -1).ToArray();
+                return p.Length switch
+                {
+                    2 when p[0] >= 0 && p[1] >= 0 => p[0] * 60 + p[1],
+                    3 when p.All(x => x >= 0) => p[0] * 3600 + p[1] * 60 + p[2],
+                    _ => null
+                };
+            }
+            return double.TryParse(s, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var d) && d > 0 ? d : null;
+        }
+        foreach (var k in new[] { "duration", "duration_s", "audio_duration" })
+            if (raw.TryGetProperty(k, out var v) && Parse(v) is { } d1) return d1;
+        foreach (var k in new[] { "entity", "metadata", "clip", "data" })
+            if (raw.TryGetProperty(k, out var inner) && inner.ValueKind == JsonValueKind.Object)
+                foreach (var kk in new[] { "duration", "duration_s", "audio_duration" })
+                    if (inner.TryGetProperty(kk, out var v2) && Parse(v2) is { } d2) return d2;
+        if (raw.TryGetProperty("media_urls", out var mu) && mu.ValueKind == JsonValueKind.Array)
+            foreach (var o in mu.EnumerateArray())
+                if (o.TryGetProperty("duration", out var v3) && Parse(v3) is { } d3) return d3;
+        return 0;
+    }
+
+    public static Clip? Normalize(JsonElement raw)
+    {
+        var id = Str(raw, "id");
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        var tags = "";
+        if (raw.TryGetProperty("tags", out var t))
+            tags = t.ValueKind switch
+            {
+                JsonValueKind.Array => string.Join(", ", t.EnumerateArray().Select(x => Str(x, "value").IfEmpty(x.ToString().Trim('"')))),
+                JsonValueKind.String => t.GetString() ?? "",
+                _ => ""
+            };
+        var lyrics = Str(raw, "lyrics");
+        if (string.IsNullOrWhiteSpace(lyrics) && raw.TryGetProperty("lyrics", out var lo) && lo.ValueKind == JsonValueKind.Object)
+            lyrics = Str(lo, "lyrics");
+        var createdAt = Str(raw, "created_at");
+        return new Clip(
+            id,
+            Str(raw, "title").IfEmpty("Suno Track"),
+            Str(raw, "display_name").IfEmpty(Str(raw, "author").IfEmpty("Suno AI")),
+            tags,
+            Str(raw, "major_model_version").IfEmpty(Str(raw, "model_version")),
+            ExtractDuration(raw),
+            createdAt,
+            Str(raw, "prompt").IfEmpty(Str(raw, "gpt_description_prompt")),
+            lyrics,
+            Str(raw, "image_large_url").IfEmpty(Str(raw, "image_url")),
+            raw.TryGetProperty("project", out var proj) && proj.ValueKind == JsonValueKind.Object ? Str(proj, "id") : Str(raw, "project_id"));
+    }
+}

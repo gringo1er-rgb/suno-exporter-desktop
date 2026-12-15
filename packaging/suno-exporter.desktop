@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Suno Exporter
+Comment=Export et conversion MP3 de vos musiques Suno
+Exec=suno-exporter %U
+Icon=suno-exporter
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupWMClass=SunoExporter

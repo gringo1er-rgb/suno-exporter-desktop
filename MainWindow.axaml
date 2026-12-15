@@ -1,0 +1,74 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="SunoExporter.MainWindow"
+        Width="960" Height="680" MinWidth="720" MinHeight="480"
+        Title="Suno Exporter">
+  <DockPanel Margin="10">
+    <TabControl x:Name="tabs">
+      <TabItem Header="Bibliothèque">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
+            <ComboBox x:Name="workspaceBox" MinWidth="220"/>
+            <TextBox x:Name="searchBox" Width="220" Watermark="Rechercher…"/>
+            <Button x:Name="btnReload">↻</Button>
+            <Button x:Name="btnAllLib">Tout / Rien</Button>
+            <TextBlock x:Name="libStatus" VerticalAlignment="Center" Margin="8,0,0,0" Opacity="0.7"/>
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
+            <Button x:Name="btnExport" Classes="accent" FontWeight="Bold">Exporter (0)</Button>
+            <ProgressBar x:Name="libProgress" Width="260" IsVisible="False"/>
+            <TextBlock x:Name="libJob" VerticalAlignment="Center" Opacity="0.8"/>
+          </StackPanel>
+          <ScrollViewer>
+            <ItemsControl x:Name="clipList"/>
+          </ScrollViewer>
+        </DockPanel>
+      </TabItem>
+      <TabItem Header="Fichiers">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
+            <TextBlock x:Name="folderLabel" VerticalAlignment="Center" Opacity="0.8"/>
+            <Button x:Name="btnAllFiles">Tout / Rien</Button>
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
+            <Button x:Name="btnConvert" Classes="accent" FontWeight="Bold">Convertir en MP3 (0)</Button>
+            <ProgressBar x:Name="filesProgress" Width="260" IsVisible="False"/>
+            <TextBlock x:Name="filesJob" VerticalAlignment="Center" Opacity="0.8"/>
+          </StackPanel>
+          <ScrollViewer>
+            <ItemsControl x:Name="fileList"/>
+          </ScrollViewer>
+        </DockPanel>
+      </TabItem>
+      <TabItem Header="Compte">
+        <StackPanel Spacing="10" MaxWidth="640" HorizontalAlignment="Left">
+          <TextBlock x:Name="sessionStatus" FontWeight="Bold"/>
+          <TextBlock TextWrapping="Wrap" Opacity="0.8"
+            Text="Connexion : sur suno.com (navigateur), F12 → Application/Cookies → copiez la valeur du cookie __session, puis collez-la ici. (L'authentification Google se fait donc dans votre navigateur.)"/>
+          <TextBox x:Name="cookieBox" AcceptsReturn="True" Height="64" Watermark="__session=…"/>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button x:Name="btnSaveCookie">Enregistrer la session</Button>
+            <Button x:Name="btnLogout">Déconnecter</Button>
+          </StackPanel>
+          <Separator/>
+          <TextBlock Text="Dossier d'export" FontWeight="Bold"/>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBox x:Name="folderBox" Width="380"/>
+            <Button x:Name="btnBrowse">Parcourir…</Button>
+          </StackPanel>
+          <TextBlock Text="Nom des fichiers exportés" FontWeight="Bold"/>
+          <ComboBox x:Name="patternBox" Width="260" HorizontalAlignment="Left">
+            <ComboBoxItem Content="Titre - Artiste"/>
+            <ComboBoxItem Content="Titre seul"/>
+            <ComboBoxItem Content="Artiste - Titre"/>
+          </ComboBox>
+          <CheckBox x:Name="deleteSourcesCheck"
+            Content="Supprimer les .m4a et .txt après une conversion réussie"/>
+          <Separator/>
+          <TextBlock TextWrapping="Wrap" Opacity="0.7"
+            Text="La conversion MP3 utilise ffmpeg (fourni avec l'installation, sinon : sudo apt install ffmpeg)."/>
+        </StackPanel>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>
