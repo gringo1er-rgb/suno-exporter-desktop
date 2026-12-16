@@ -17,6 +17,6 @@ fi
 
 mkdir -p "$root/out"
 makensis -V2 -DPUBLISH="$pub" "$here/Setup.nsi"
-name="SunoExporter-1.1.0-win64-setup.exe"
+name="SunoExporter-1.2.0-win64-setup.exe"
 mv "$here/$name" "$root/out/$name"
 printf '%s\n' "$root/out/$name"

@@ -1,7 +1,7 @@
 ; Installeur Windows — Suno Exporter (construit avec makensis sous Linux)
 !include "MUI2.nsh"
 
-!define APP_VERSION "1.1.0"
+!define APP_VERSION "1.2.0"
 Name "Suno Exporter"
 OutFile "SunoExporter-${APP_VERSION}-win64-setup.exe"
 InstallDir "$PROGRAMFILES64\Suno Exporter"

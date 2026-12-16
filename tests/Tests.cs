@@ -43,6 +43,40 @@ class Tests
         if (!ok) failures++;
     }
 
+    static async Task<bool> LibraryFeedCase(SunoApi.Clip clip)
+    {
+        var requested = 0;
+        var visible = 0;
+        var firstWasImmediate = false;
+        await foreach (var batch in WorkspaceFeed.ReadAsync((cursor, _) =>
+        {
+            var page = ++requested;
+            var items = page == 2 ? new List<SunoApi.Clip>() : Enumerable.Range(1, 100)
+                .Select(index => clip with { Id = $"clip-{page}-{index}" }).Append(clip).ToList();
+            return Task.FromResult((items, page < 24 ? $"page-{page + 1}" : null));
+        }))
+        {
+            if (visible == 0) firstWasImmediate = requested == 1;
+            visible += batch.Count;
+        }
+        return firstWasImmediate && requested == 24 && visible == 2301;
+    }
+
+    static async Task<bool> RepeatedCursorCase()
+    {
+        var requested = 0;
+        try
+        {
+            await foreach (var _ in WorkspaceFeed.ReadAsync((_, _) =>
+            {
+                if (++requested > 3) throw new InvalidOperationException("test guard");
+                return Task.FromResult((new List<SunoApi.Clip>(), (string?)"same"));
+            })) { }
+        }
+        catch (SunoException) { return requested == 2; }
+        return false;
+    }
+
     static int Main()
     {
         // --- Mango : enveloppe GCM (KEK=SHA256(jwt), AAD=clip) + média CTR ---
@@ -119,6 +153,31 @@ class Tests
         Check(ClerkAuth.ParseSessionInput("e30.e30.", now).Token is null, "session incomplète rejetée");
         Check(ClerkAuth.ParseSessionInput(Jwt(now), now).Error?.Contains("expiré") == true, "session expirée signalée");
         Check(ClerkAuth.ParseSessionInput("mot de passe", now).Token is null, "texte non JWT rejeté");
+
+        // Une réponse paginée réelle peut mélanger tags simples, objets et entrées vides.
+        using var feedDoc = JsonDocument.Parse("""
+            {"data":{"entries":[null,{"clips":[{"id":"a","title":"Titre A","tags":["rock",{"value":"pop"},null]},18]},
+            {"clip":{"id":"b","title":"Titre B"}}],"has_more":true,"next_cursor":"next"}}
+            """);
+        var firstPage = SunoApi.ParseFeedPage(feedDoc.RootElement);
+        Check(firstPage.NextCursor == "next" && firstPage.Clips.Select(c => c.Id).SequenceEqual(new[] { "a", "b" })
+            && firstPage.Clips[0].Tags == "rock, pop", "pagination booléenne et tags hétérogènes sans perdre la page");
+        using var endDoc = JsonDocument.Parse("""{"clips":[],"has_more":"false","next_cursor":"ignore"}""");
+        Check(SunoApi.ParseFeedPage(endDoc.RootElement).NextCursor == null, "fin explicite de la pagination");
+        Check(LibraryFeedCase(firstPage.Clips[0]).GetAwaiter().GetResult(), "chargement progressif au-delà de vingt pages, filtrage des doublons et pages vides");
+        Check(RepeatedCursorCase().GetAwaiter().GetResult(), "curseur répété signalé sans boucle");
+
+        var exportFolder = Directory.CreateTempSubdirectory("suno-tests-");
+        try
+        {
+            foreach (var n in new[] { "Titre A.m4a", "Titre B.M4A", "Titre A.txt", "Titre A.MP3", "Autre.WAV", "ignore.jpg", "incomplet.part" })
+                File.WriteAllText(Path.Combine(exportFolder.FullName, n), "test");
+            var files = ExportFiles.List(exportFolder.FullName);
+            Check(files.Select(f => f.File.Name).Order().SequenceEqual(new[] { "Autre.WAV", "Titre A.MP3", "Titre A.m4a", "Titre A.txt", "Titre B.M4A" }.Order())
+                && files.Count(f => f.Convertible) == 3, "exports visibles et sources convertibles, extension insensible à la casse");
+            Check(ExportFiles.List(Path.Combine(exportFolder.FullName, "absent")).Count == 0, "dossier pas encore créé accepté");
+        }
+        finally { exportFolder.Delete(recursive: true); }
 
         Console.WriteLine(failures == 0 ? "TOUS LES TESTS PASSENT" : $"{failures} ÉCHEC(S)");
         return failures == 0 ? 0 : 1;

@@ -20,16 +20,23 @@
             <ProgressBar x:Name="libProgress" Width="260" IsVisible="False"/>
             <TextBlock x:Name="libJob" VerticalAlignment="Center" Opacity="0.8"/>
           </StackPanel>
-          <ScrollViewer>
-            <ItemsControl x:Name="clipList"/>
-          </ScrollViewer>
+          <ListBox x:Name="clipList" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemsPanel>
+              <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+            </ListBox.ItemsPanel>
+          </ListBox>
         </DockPanel>
       </TabItem>
       <TabItem Header="Fichiers">
         <DockPanel>
-          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
-            <TextBlock x:Name="folderLabel" VerticalAlignment="Center" Opacity="0.8"/>
-            <Button x:Name="btnAllFiles">Tout / Rien</Button>
+          <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,8">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button x:Name="btnRefreshFiles">Actualiser</Button>
+              <Button x:Name="btnFilesFolder">Choisir le dossier…</Button>
+              <Button x:Name="btnAllFiles">Tout / Rien</Button>
+            </StackPanel>
+            <TextBlock x:Name="folderLabel" TextWrapping="Wrap" Opacity="0.8"/>
+            <TextBlock x:Name="filesStatus" TextWrapping="Wrap" Opacity="0.8"/>
           </StackPanel>
           <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
             <Button x:Name="btnConvert" Classes="accent" FontWeight="Bold">Convertir en MP3 (0)</Button>
@@ -46,7 +53,8 @@
         <StackPanel Spacing="10" MaxWidth="640" HorizontalAlignment="Stretch" Margin="12,8">
           <TextBlock Text="Connexion à Suno" FontSize="22" FontWeight="Bold"/>
           <TextBlock x:Name="sessionStatus" FontWeight="SemiBold"/>
-          <TextBlock Text="1. Connecte-toi sur Suno dans ton navigateur habituel." TextWrapping="Wrap"/>
+          <Button x:Name="btnNativeLogin" IsVisible="False" Classes="accent" FontWeight="Bold">Se connecter dans l’application</Button>
+          <TextBlock Text="1. Connecte-toi sur Suno dans ton navigateur habituel pour l’import manuel." TextWrapping="Wrap"/>
           <Button x:Name="btnOpenSuno" Classes="accent" FontWeight="Bold">Ouvrir la connexion Suno ↗</Button>
           <TextBlock Text="2. Importe ta session pour ouvrir ta bibliothèque dans l’application." TextWrapping="Wrap"/>
           <Expander x:Name="sessionHelp" Header="Où trouver la valeur de session ?" HorizontalAlignment="Stretch">

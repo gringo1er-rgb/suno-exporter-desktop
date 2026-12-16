@@ -63,16 +63,16 @@ public static class ClerkAuth
         string.IsNullOrWhiteSpace(Settings.Current.SessionCookie) ? null : Settings.Current.SessionCookie.Trim();
 
     /** JWT d'accès frais, ou null si non connecté / expiré. */
-    public static async Task<string?> AccessTokenAsync()
+    public static async Task<string?> AccessTokenAsync(CancellationToken cancellationToken = default)
     {
-        await Gate.WaitAsync();
+        await Gate.WaitAsync(cancellationToken);
         try
         {
             var session = SessionCookie;
             if (session == null) return null;
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             if (_cachedSession == session && _cachedJwt != null && _cachedExp > now + 15) return _cachedJwt;
-            var jwt = await ExchangeSessionAsync(session);
+            var jwt = await ExchangeSessionAsync(session, cancellationToken);
             _cachedSession = session;
             _cachedJwt = jwt;
             _cachedExp = jwt == null ? 0 : (DecodeJwt(jwt)?.Exp ?? (now + 50));

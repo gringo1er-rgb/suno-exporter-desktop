@@ -34,7 +34,7 @@ public class SunoApi
     private static async Task<JsonElement> Request(string path, string? body = null,
         string? explicitToken = null, CancellationToken cancellationToken = default)
     {
-        var token = explicitToken ?? await ClerkAuth.AccessTokenAsync()
+        var token = explicitToken ?? await ClerkAuth.AccessTokenAsync(cancellationToken)
             ?? throw new SunoException("Non connecté à Suno");
         using var req = new HttpRequestMessage(body != null ? HttpMethod.Post : HttpMethod.Get, ApiBase + path);
         req.Headers.Add("User-Agent", Ua);
@@ -96,33 +96,46 @@ public class SunoApi
         return outp;
     }
 
-    public async Task<(List<Clip> Clips, string? NextCursor)> FeedPageAsync(string workspaceId, string? cursor)
+    public async Task<(List<Clip> Clips, string? NextCursor)> FeedPageAsync(string workspaceId, string? cursor,
+        CancellationToken cancellationToken = default)
     {
-        var filters = $"{{\"workspace\":{{\"presence\":\"True\",\"workspaceId\":\"{workspaceId}\"}}}}";
-        var body = $"{{\"cursor\":{(cursor == null ? "null" : JsonSerializer.Serialize(cursor))},\"limit\":100,\"filters\":{filters}}}";
-        var data = await Request("/api/feed/v3", body);
+        var body = JsonSerializer.Serialize(new
+        {
+            cursor, limit = 100,
+            filters = new { workspace = new { presence = "True", workspaceId } },
+        });
+        return ParseFeedPage(await Request("/api/feed/v3", body, cancellationToken: cancellationToken));
+    }
+
+    internal static (List<Clip> Clips, string? NextCursor) ParseFeedPage(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object) throw new SunoException("Page Suno illisible.");
         var root = data.TryGetProperty("data", out var inner) && inner.ValueKind == JsonValueKind.Object ? inner : data;
         var clips = new List<Clip>();
-        void Collect(JsonElement arr)
+        void Collect(JsonElement list)
         {
-            if (arr.ValueKind != JsonValueKind.Array) return;
-            foreach (var e in arr.EnumerateArray())
+            foreach (var e in list.EnumerateArray())
             {
-                var c = Normalize(e);
-                if (c != null) clips.Add(c);
+                if (e.ValueKind != JsonValueKind.Object) continue;
+                if (e.TryGetProperty("clips", out var embedded) && embedded.ValueKind == JsonValueKind.Array) Collect(embedded);
+                else
+                {
+                    var raw = e.TryGetProperty("clip", out var clip) && clip.ValueKind == JsonValueKind.Object ? clip : e;
+                    if (Normalize(raw) is { } normalized) clips.Add(normalized);
+                }
             }
         }
-        if (root.TryGetProperty("clips", out var direct)) Collect(direct);
-        else if (root.TryGetProperty("entries", out var entries))
-            foreach (var e in entries.EnumerateArray())
-            {
-                if (e.TryGetProperty("clips", out var inner2)) Collect(inner2);
-                else { var c = Normalize(e); if (c != null) clips.Add(c); }
-            }
-        string? next = root.TryGetProperty("next_cursor", out var nc) && nc.ValueKind == JsonValueKind.String
-            ? nc.GetString() : null;
-        var hasMore = root.TryGetProperty("has_more", out var hm) && (hm.ValueKind == JsonValueKind.False || hm.GetString() == "False");
-        return (clips, hasMore ? null : next);
+        if (root.TryGetProperty("clips", out var direct) && direct.ValueKind == JsonValueKind.Array) Collect(direct);
+        else if (root.TryGetProperty("entries", out var entries) && entries.ValueKind == JsonValueKind.Array) Collect(entries);
+        else throw new SunoException("La réponse Suno ne contient pas de liste de pistes.");
+        var next = Str(root, "next_cursor").IfEmpty(Str(data, "next_cursor"));
+        if (!root.TryGetProperty("has_more", out var more)) data.TryGetProperty("has_more", out more);
+        var finished = more.ValueKind == JsonValueKind.False ||
+            more.ValueKind == JsonValueKind.String && string.Equals(more.GetString(), "false", StringComparison.OrdinalIgnoreCase);
+        if (!finished && string.IsNullOrWhiteSpace(next) && (more.ValueKind == JsonValueKind.True ||
+            more.ValueKind == JsonValueKind.String && string.Equals(more.GetString(), "true", StringComparison.OrdinalIgnoreCase)))
+            throw new SunoException("Suno signale une suite sans fournir de curseur.");
+        return (clips, finished || string.IsNullOrWhiteSpace(next) ? null : next);
     }
 
     public async Task<Clip?> ClipAsync(string id)
@@ -157,7 +170,7 @@ public class SunoApi
     // ---- helpers de normalisation (miroir de normalize() côté Android) ----
 
     private static string Str(JsonElement o, string key) =>
-        o.TryGetProperty(key, out var v) ? v.ValueKind switch
+        o.ValueKind == JsonValueKind.Object && o.TryGetProperty(key, out var v) ? v.ValueKind switch
         {
             JsonValueKind.String => v.GetString() ?? "",
             JsonValueKind.Number => v.ToString(),
@@ -198,7 +211,7 @@ public class SunoApi
                     if (inner.TryGetProperty(kk, out var v2) && Parse(v2) is { } d2) return d2;
         if (raw.TryGetProperty("media_urls", out var mu) && mu.ValueKind == JsonValueKind.Array)
             foreach (var o in mu.EnumerateArray())
-                if (o.TryGetProperty("duration", out var v3) && Parse(v3) is { } d3) return d3;
+                if (o.ValueKind == JsonValueKind.Object && o.TryGetProperty("duration", out var v3) && Parse(v3) is { } d3) return d3;
         return 0;
     }
 
@@ -210,7 +223,12 @@ public class SunoApi
         if (raw.TryGetProperty("tags", out var t))
             tags = t.ValueKind switch
             {
-                JsonValueKind.Array => string.Join(", ", t.EnumerateArray().Select(x => Str(x, "value").IfEmpty(x.ToString().Trim('"')))),
+                JsonValueKind.Array => string.Join(", ", t.EnumerateArray().Select(x => x.ValueKind switch
+                {
+                    JsonValueKind.String => x.GetString(),
+                    JsonValueKind.Object => Str(x, "value").IfEmpty(Str(x, "name")),
+                    _ => null
+                }).Where(x => !string.IsNullOrWhiteSpace(x))),
                 JsonValueKind.String => t.GetString() ?? "",
                 _ => ""
             };

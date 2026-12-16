@@ -4,8 +4,9 @@ Portage Windows / macOS / Ubuntu de l'app Android [Suno Exporter](https://github
 
 ## Fonctions (reprises de l'Android, toutes validées)
 
-- **Connexion compte Suno** : l’onglet Compte propose **Ouvrir la connexion Suno** dans le navigateur habituel, une aide pour récupérer `__session`, puis **Coller** et **Vérifier et connecter**. L’import de la session est manuel ; l’application ne lit pas les cookies du navigateur et ne demande pas le mot de passe. Ne partagez jamais cette valeur.
-- **Bibliothèque** : liste des médiathèques et de toutes les pistes, recherche, sélection multiple (Tout / Rien).
+- **Connexion compte Suno** : sur macOS Apple Silicon, **Se connecter dans l’application** ouvre le vrai site Suno dans une fenêtre WebKit isolée. Après identification, **Utiliser cette session** transmet la session de la fenêtre à l’application, qui la vérifie auprès de Suno. Rien à copier. Si le fournisseur de connexion refuse la fenêtre intégrée, utilisez le navigateur habituel. Sur Windows et Ubuntu, **Ouvrir la connexion Suno** lance le navigateur et l’aide guide encore l’import manuel. Ne partagez jamais le cookie `__session`.
+- **Bibliothèque** : affichage dès les premières pages, puis chargement progressif des autres titres, recherche et sélection multiple (Tout / Rien). Si une page échoue, les titres déjà chargés restent visibles.
+- **Fichiers** : affiche les sources M4A/WAV, les métadonnées TXT et les MP3 du dossier sélectionné. Boutons **Actualiser** et **Choisir le dossier…** dans l’onglet.
 - **Aperçu audio avant export** : bouton ▶ sur chaque piste (télécharge, déchiffre en cache, lit ; re-taper = stop).
 - **Export M4A + TXT** : droits Mango (`POST /api/mango/rights`), KEK = SHA-256 du JWT (repli `glt`), enveloppes AES-GCM, média AES-CTR ; sidecar TXT complet (artiste, tags, modèle, durée, paroles, prompt, URL de pochette).
 - **Nom des fichiers au choix** : Titre - Artiste / Titre seul / Artiste - Titre.
@@ -29,8 +30,8 @@ Nécessite le SDK .NET 8, `dpkg-deb`, `nsis` (`sudo apt install nsis`) et `unzip
 dotnet publish -c Release -r linux-x64 --self-contained true -o publish/linux-x64
 dotnet publish -c Release -r win-x64   --self-contained true -o publish/win-x64
 
-bash packaging/build-deb.sh          # out/suno-exporter_1.1.0_1_amd64.deb
-FFMPEG_WIN_ZIP=/tmp/ffbin/ffmpeg-win.zip bash packaging/build-win.sh  # out/SunoExporter-1.1.0-win64-setup.exe
+bash packaging/build-deb.sh          # out/suno-exporter_1.2.0_1_amd64.deb
+FFMPEG_WIN_ZIP=/tmp/ffbin/ffmpeg-win.zip bash packaging/build-win.sh  # out/SunoExporter-1.2.0-win64-setup.exe
 ```
 
 Pour le Mac, publiez dans un dossier vide :
@@ -45,7 +46,7 @@ Assemblez et signez sur un Mac (transférez `publish/osx-arm64` si la compilatio
 ```bash
 FFMPEG_MAC_BIN=/chemin/vers/ffmpeg-arm64 bash packaging/build-mac.sh
 mkdir -p out/macos-smoke
-ditto -x -k out/SunoExporter-1.1.0-macos-arm64.zip out/macos-smoke
+ditto -x -k out/SunoExporter-1.2.0-macos-arm64.zip out/macos-smoke
 bash tests/smoke-macos.sh out/macos-smoke/SunoExporter.app
 ```
 

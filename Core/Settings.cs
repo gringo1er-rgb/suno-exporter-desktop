@@ -41,6 +41,15 @@ public class Settings
     public void Save()
     {
         Directory.CreateDirectory(ConfigDir);
-        File.WriteAllText(ConfigFile, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+        var staging = Path.Combine(ConfigDir, $".settings-{Guid.NewGuid():N}.tmp");
+        var options = new FileStreamOptions { Access = FileAccess.Write, Mode = FileMode.CreateNew, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        try
+        {
+            using (var stream = new FileStream(staging, options))
+                JsonSerializer.Serialize(stream, this, new JsonSerializerOptions { WriteIndented = true });
+            File.Move(staging, ConfigFile, overwrite: true);
+        }
+        finally { File.Delete(staging); }
     }
 }

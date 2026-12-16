@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -16,6 +17,10 @@ public partial class MainWindow : Window
     private readonly SunoApi _api = new();
     private List<SunoApi.Workspace> _workspaces = new();
     private readonly Dictionary<string, List<SunoApi.Clip>> _clipsByWs = new();
+    private readonly HashSet<string> _finishedWorkspaces = new();
+    private readonly ObservableCollection<SunoApi.Clip> _visibleClips = new();
+    private CancellationTokenSource? _clipLoad;
+    private bool _rebuildingWorkspaces;
     private readonly HashSet<string> _selectedClips = new();
     private readonly HashSet<string> _selectedFiles = new();
     private List<string> _convertibleFiles = new(); // chemins m4a
@@ -23,12 +28,17 @@ public partial class MainWindow : Window
     private string _previewingClipId = "";
     private bool _jobWasRunning;
     private bool _checkingSession;
+    private CancellationTokenSource? _nativeLogin;
+    private static string NativeLoginPath => Path.Combine(AppContext.BaseDirectory, "SunoLogin");
     private bool _sessionVerified;
     private bool _sessionRejected;
 
     public MainWindow()
     {
         InitializeComponent();
+        clipList.ItemsSource = _visibleClips;
+        clipList.ItemTemplate = new FuncDataTemplate<SunoApi.Clip>((clip, _) => CreateClipRow(clip), supportsRecycling: false);
+        Closed += (_, _) => { _clipLoad?.Cancel(); _nativeLogin?.Cancel(); };
         _job.OnUi = p => Dispatcher.UIThread.Post(() => RenderJob(p));
         var s = Settings.Current;
         folderBox.Text = s.ExportFolder;
@@ -37,6 +47,8 @@ public partial class MainWindow : Window
 
         btnAccount.Click += (_, _) => tabs.SelectedIndex = 2;
         btnOpenSuno.Click += (_, _) => OpenSunoLogin();
+        btnNativeLogin.IsVisible = OperatingSystem.IsMacOS() && File.Exists(NativeLoginPath);
+        btnNativeLogin.Click += async (_, _) => await OpenNativeSunoLoginAsync();
         btnPasteCookie.Click += async (_, _) => await PasteSessionAsync();
         cookieBox.KeyDown += async (_, e) =>
         {
@@ -44,12 +56,20 @@ public partial class MainWindow : Window
             e.Handled = true;
             await ConnectAsync();
         };
-        btnReload.Click += async (_, _) => await LoadLibraryAsync();
-        workspaceBox.SelectionChanged += async (_, _) => await EnsureClipsLoadedAsync();
+        btnReload.Click += async (_, _) =>
+        {
+            if (CurrentWorkspace is { } ws && !_finishedWorkspaces.Contains(ws.Id) && _clipLoad == null)
+                await EnsureClipsLoadedAsync();
+            else await LoadLibraryAsync();
+        };
+        workspaceBox.SelectionChanged += async (_, _) => { if (!_rebuildingWorkspaces) await EnsureClipsLoadedAsync(); };
+        tabs.SelectionChanged += (_, e) => { if (e.Source == tabs && tabs.SelectedIndex == 1) UpdateFileControls(); };
         searchBox.TextChanged += (_, _) => RenderClips();
         btnAllLib.Click += (_, _) => ToggleAllClips();
         btnExport.Click += async (_, _) => await StartExportAsync();
         btnAllFiles.Click += (_, _) => ToggleAllFiles();
+        btnRefreshFiles.Click += (_, _) => UpdateFileControls();
+        btnFilesFolder.Click += async (_, _) => await BrowseFolderAsync();
         btnConvert.Click += async (_, _) => await StartConvertAsync();
         btnSaveCookie.Click += async (_, _) => await ConnectAsync();
         btnLogout.Click += (_, _) => Logout();
@@ -83,12 +103,19 @@ public partial class MainWindow : Window
             _sessionVerified = true;
             _sessionRejected = false;
             RefreshSessionStatus();
+            var previousId = CurrentWorkspace?.Id;
+            _clipLoad?.Cancel();
             _workspaces = workspaces;
             _clipsByWs.Clear();
-            workspaceBox.Items.Clear();
-            foreach (var w in _workspaces) workspaceBox.Items.Add($"{w.Name} ({(w.ClipCount >= 0 ? w.ClipCount.ToString() : "…")})");
-            if (_workspaces.Count > 0) workspaceBox.SelectedIndex = 0;
-            libStatus.Text = $"{_workspaces.Count} médiathèque(s)";
+            _finishedWorkspaces.Clear();
+            _rebuildingWorkspaces = true;
+            try
+            {
+                workspaceBox.ItemsSource = workspaces.Select(w => $"{w.Name} ({(w.ClipCount >= 0 ? w.ClipCount.ToString() : "…")})").ToList();
+                workspaceBox.SelectedIndex = workspaces.Count == 0 ? -1 : Math.Max(0, workspaces.FindIndex(w => w.Id == previousId));
+            }
+            finally { _rebuildingWorkspaces = false; }
+            libStatus.Text = workspaces.Count == 0 ? "Aucun espace de travail" : "Chargement…";
             await EnsureClipsLoadedAsync();
         }
         catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.Unauthorized)
@@ -102,80 +129,95 @@ public partial class MainWindow : Window
         catch (Exception e) { if (ClerkAuth.SessionCookie == session) libStatus.Text = e.Message; }
     }
 
+    private SunoApi.Workspace? CurrentWorkspace =>
+        workspaceBox.SelectedIndex >= 0 && workspaceBox.SelectedIndex < _workspaces.Count
+            ? _workspaces[workspaceBox.SelectedIndex] : null;
+
     private async Task EnsureClipsLoadedAsync()
     {
-        var idx = workspaceBox.SelectedIndex;
-        if (idx < 0 || idx >= _workspaces.Count) return;
-        var ws = _workspaces[idx];
-        if (!_clipsByWs.ContainsKey(ws.Id))
-        {
-            libStatus.Text = "Chargement des pistes…";
-            try
-            {
-                var all = new List<SunoApi.Clip>();
-                string? cursor = null;
-                for (int page = 0; page < 20; page++)
-                {
-                    var (clips, next) = await _api.FeedPageAsync(ws.Id, cursor);
-                    all.AddRange(clips);
-                    if (next == null || clips.Count == 0) break;
-                    cursor = next;
-                }
-                _clipsByWs[ws.Id] = all;
-            }
-            catch (Exception e) { libStatus.Text = e.Message; RenderClips(); return; }
-        }
-        libStatus.Text = $"{_clipsByWs[ws.Id].Count} piste(s)";
+        _clipLoad?.Cancel();
+        _clipLoad = null;
+        var ws = CurrentWorkspace;
         RenderClips();
+        if (ws == null) return;
+        if (!_clipsByWs.TryGetValue(ws.Id, out var clips)) _clipsByWs[ws.Id] = clips = new();
+        if (_finishedWorkspaces.Contains(ws.Id))
+        {
+            libStatus.Text = $"{clips.Count} titre(s)";
+            return;
+        }
+        using var load = new CancellationTokenSource();
+        _clipLoad = load;
+        libStatus.Text = "Chargement des titres…";
+        try
+        {
+            var known = clips.Select(clip => clip.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            await foreach (var batch in WorkspaceFeed.ReadAsync((cursor, ct) => _api.FeedPageAsync(ws.Id, cursor, ct), load.Token))
+            {
+                var query = searchBox.Text?.Trim() ?? "";
+                foreach (var clip in batch.Where(clip => known.Add(clip.Id)))
+                {
+                    clips.Add(clip);
+                    if (Matches(clip, query)) _visibleClips.Add(clip);
+                }
+                libStatus.Text = $"{clips.Count} titre(s) — chargement…";
+                UpdateExportButton();
+            }
+            _finishedWorkspaces.Add(ws.Id);
+            libStatus.Text = $"{clips.Count} titre(s)";
+        }
+        catch (OperationCanceledException) when (load.IsCancellationRequested) { }
+        catch (Exception e)
+        {
+            if (_clipLoad == load)
+                libStatus.Text = $"{clips.Count} titre(s) — chargement incomplet. Actualise pour réessayer ({e.Message}).";
+        }
+        finally { if (_clipLoad == load) _clipLoad = null; }
     }
 
-    private List<SunoApi.Clip> FilteredClips()
-    {
-        var idx = workspaceBox.SelectedIndex;
-        if (idx < 0 || idx >= _workspaces.Count) return new();
-        var clips = _clipsByWs.GetValueOrDefault(_workspaces[idx].Id) ?? new();
-        var q = searchBox.Text?.Trim() ?? "";
-        if (q.Length == 0) return clips;
-        return clips.Where(c =>
-            c.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-            c.Artist.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-            c.Tags.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
-    }
+    private static bool Matches(SunoApi.Clip clip, string query) => query.Length == 0 ||
+        clip.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        clip.Artist.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        clip.Tags.Contains(query, StringComparison.OrdinalIgnoreCase);
 
     private void RenderClips()
     {
-        clipList.Items.Clear();
-        foreach (var clip in FilteredClips())
+        _visibleClips.Clear();
+        if (CurrentWorkspace is { } ws && _clipsByWs.TryGetValue(ws.Id, out var clips))
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new(2, 4) };
-            var check = new CheckBox { IsChecked = _selectedClips.Contains(clip.Id), VerticalAlignment = VerticalAlignment.Center };
-            check.IsCheckedChanged += (_, _) =>
-            {
-                if (check.IsChecked == true) _selectedClips.Add(clip.Id); else _selectedClips.Remove(clip.Id);
-                UpdateExportButton();
-            };
-            var texts = new StackPanel { Orientation = Orientation.Vertical, Width = 520 };
-            texts.Children.Add(new TextBlock { Text = clip.Title, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-            var sub = $"{clip.Artist}" + (clip.Tags.Length > 0 ? $" · {clip.Tags}" : "") + (clip.Model.Length > 0 ? $" · {clip.Model}" : "");
-            texts.Children.Add(new TextBlock { Text = sub, FontSize = 11, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis });
-            var play = new Button
-            {
-                Content = PlayGlyph(clip.Id),
-                Width = 36, Height = 36,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            ToolTip.SetTip(play, "Écouter un aperçu");
-            play.Click += async (_, _) => await TogglePreviewAsync(clip);
-            var d = (int)clip.Duration;
-            var dur = new TextBlock
-            {
-                Text = d > 0 ? $"{d / 60}:{d % 60:00}" : "–:–",
-                VerticalAlignment = VerticalAlignment.Center, MinWidth = 44, TextAlignment = TextAlignment.Right,
-            };
-            row.Children.Add(check); row.Children.Add(texts); row.Children.Add(play); row.Children.Add(dur);
-            clipList.Items.Add(row);
+            var query = searchBox.Text?.Trim() ?? "";
+            foreach (var clip in clips.Where(c => Matches(c, query))) _visibleClips.Add(clip);
         }
         UpdateExportButton();
+    }
+
+    private Control CreateClipRow(SunoApi.Clip clip)
+    {
+        var row = new Grid { ColumnDefinitions = new("Auto,*,Auto,Auto"), Margin = new(2, 4) };
+        var check = new CheckBox { IsChecked = _selectedClips.Contains(clip.Id), VerticalAlignment = VerticalAlignment.Center };
+        check.IsCheckedChanged += (_, _) =>
+        {
+            if (check.IsChecked == true) _selectedClips.Add(clip.Id); else _selectedClips.Remove(clip.Id);
+            UpdateExportButton();
+        };
+        var texts = new StackPanel { Orientation = Orientation.Vertical, Margin = new(8, 0) };
+        texts.Children.Add(new TextBlock { Text = clip.Title, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        var sub = $"{clip.Artist}" + (clip.Tags.Length > 0 ? $" · {clip.Tags}" : "") + (clip.Model.Length > 0 ? $" · {clip.Model}" : "");
+        texts.Children.Add(new TextBlock { Text = sub, FontSize = 11, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis });
+        var play = new Button { Content = PlayGlyph(clip.Id), Width = 36, Height = 36, VerticalAlignment = VerticalAlignment.Center };
+        ToolTip.SetTip(play, "Écouter un aperçu");
+        play.Click += async (_, _) => await TogglePreviewAsync(clip);
+        var d = (int)clip.Duration;
+        var dur = new TextBlock
+        {
+            Text = d > 0 ? $"{d / 60}:{d % 60:00}" : "–:–",
+            VerticalAlignment = VerticalAlignment.Center, MinWidth = 48, TextAlignment = TextAlignment.Right,
+        };
+        Grid.SetColumn(texts, 1);
+        Grid.SetColumn(play, 2);
+        Grid.SetColumn(dur, 3);
+        row.Children.Add(check); row.Children.Add(texts); row.Children.Add(play); row.Children.Add(dur);
+        return row;
     }
 
     private string PlayGlyph(string clipId)
@@ -206,21 +248,29 @@ public partial class MainWindow : Window
 
     private void ToggleAllClips()
     {
-        var clips = FilteredClips();
-        if (_selectedClips.Count >= clips.Count && clips.Count > 0) _selectedClips.Clear();
-        else foreach (var c in clips) _selectedClips.Add(c.Id);
+        var all = _visibleClips.All(clip => _selectedClips.Contains(clip.Id));
+        foreach (var clip in _visibleClips)
+        {
+            if (all) _selectedClips.Remove(clip.Id);
+            else _selectedClips.Add(clip.Id);
+        }
         RenderClips();
     }
 
-    private void UpdateExportButton() => btnExport.Content = $"Exporter ({_selectedClips.Count})";
+    private void UpdateExportButton()
+    {
+        var count = _visibleClips.Count(clip => _selectedClips.Contains(clip.Id));
+        btnExport.Content = $"Exporter ({count})";
+        btnExport.IsEnabled = count > 0 && !_job.Running;
+    }
 
     private async Task StartExportAsync()
     {
-        var clips = FilteredClips().Where(c => _selectedClips.Contains(c.Id)).ToList();
+        if (_job.Running) return;
+        var clips = _visibleClips.Where(c => _selectedClips.Contains(c.Id)).ToList();
         if (clips.Count == 0) return;
-        _selectedClips.Clear();
+        foreach (var clip in clips) _selectedClips.Remove(clip.Id);
         await RunJobAsync(() => Jobs.RunExportAsync(clips, _job));
-        _clipsByWs.Clear();
         UpdateFileControls();
         RenderClips();
     }
@@ -233,17 +283,26 @@ public partial class MainWindow : Window
         fileList.Items.Clear();
         _convertibleFiles.Clear();
         var dir = Settings.Current.ExportFolder;
-        if (!Directory.Exists(dir)) { btnConvert.Content = "Convertir en MP3 (0)"; return; }
-        var files = new DirectoryInfo(dir).GetFiles()
-            .Where(f => new[] { "m4a", "mp3", "txt" }.Contains(f.Extension.ToLowerInvariant()))
-            .OrderByDescending(f => f.LastWriteTime).ToList();
-        foreach (var f in files)
+        List<ExportFiles.Entry> entries;
+        try { entries = ExportFiles.List(dir); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            var ext = f.Extension.ToLowerInvariant();
+            filesStatus.Text = "Impossible de lire ce dossier. Vérifie son emplacement et ses permissions.";
+            _selectedFiles.Clear();
+            UpdateConvertButton();
+            return;
+        }
+        _convertibleFiles.AddRange(entries.Where(e => e.Convertible).Select(e => e.File.FullName));
+        _selectedFiles.IntersectWith(_convertibleFiles);
+        filesStatus.Text = entries.Count == 0 ? "Aucun fichier exporté dans ce dossier."
+            : $"{entries.Count} fichier(s), {_convertibleFiles.Count} source(s) convertible(s) en MP3.";
+        foreach (var entry in entries)
+        {
+            var f = entry.File;
+            var ext = entry.Extension;
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new(2, 4) };
-            if (ext is ".m4a" or ".wav")
+            if (entry.Convertible)
             {
-                _convertibleFiles.Add(f.FullName);
                 var check = new CheckBox { IsChecked = _selectedFiles.Contains(f.FullName), VerticalAlignment = VerticalAlignment.Center };
                 check.IsCheckedChanged += (_, _) =>
                 {
@@ -274,7 +333,11 @@ public partial class MainWindow : Window
         UpdateConvertButton();
     }
 
-    private void UpdateConvertButton() => btnConvert.Content = $"Convertir en MP3 ({_selectedFiles.Count})";
+    private void UpdateConvertButton()
+    {
+        btnConvert.Content = $"Convertir en MP3 ({_selectedFiles.Count})";
+        btnConvert.IsEnabled = _selectedFiles.Count > 0 && !_job.Running;
+    }
 
     private void ToggleAllFiles()
     {
@@ -285,8 +348,9 @@ public partial class MainWindow : Window
 
     private async Task StartConvertAsync()
     {
-        var files = _selectedFiles.ToList();
-        if (files.Count == 0) return;
+        if (_job.Running) return;
+        var files = _selectedFiles.Where(File.Exists).ToList();
+        if (files.Count == 0) { UpdateFileControls(); return; }
         _selectedFiles.Clear();
         await RunJobAsync(() => Jobs.RunConvertAsync(files, _job));
         UpdateFileControls();
@@ -379,6 +443,44 @@ public partial class MainWindow : Window
         catch { ShowAccountMessage("Le navigateur n’a pas pu s’ouvrir. Va sur https://suno.com/sign-in."); }
     }
 
+    private async Task OpenNativeSunoLoginAsync()
+    {
+        if (_nativeLogin != null || _checkingSession) return;
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        _nativeLogin = cancel;
+        btnNativeLogin.IsEnabled = btnSaveCookie.IsEnabled = btnPasteCookie.IsEnabled = cookieBox.IsEnabled = false;
+        btnLogout.IsEnabled = false;
+        string? value = null;
+        ShowAccountMessage("Connecte-toi dans la fenêtre Suno, puis clique sur « Utiliser cette session ».");
+        try
+        {
+            using var child = Process.Start(new ProcessStartInfo(NativeLoginPath)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+            }) ?? throw new InvalidOperationException();
+            using var registration = cancel.Token.Register(() =>
+            {
+                try { if (!child.HasExited) child.Kill(); } catch (InvalidOperationException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+            });
+            var fromHelper = child.StandardOutput.ReadToEndAsync(cancel.Token);
+            await child.WaitForExitAsync(cancel.Token);
+            if (child.ExitCode != 0) throw new InvalidOperationException();
+            value = await fromHelper;
+            if (string.IsNullOrEmpty(value)) ShowAccountMessage("Connexion fermée sans importer de session.");
+        }
+        catch (OperationCanceledException) { ShowAccountMessage("Connexion intégrée interrompue."); }
+        catch { ShowAccountMessage("La fenêtre intégrée n’a pas pu terminer la connexion. Essaie dans ton navigateur."); }
+        finally
+        {
+            _nativeLogin = null;
+            btnNativeLogin.IsEnabled = btnSaveCookie.IsEnabled = btnPasteCookie.IsEnabled = cookieBox.IsEnabled = true;
+            RefreshSessionStatus();
+        }
+        if (!string.IsNullOrEmpty(value)) await ConnectAsync(value);
+    }
+
     private async Task PasteSessionAsync()
     {
         try
@@ -397,13 +499,13 @@ public partial class MainWindow : Window
         accountMessage.IsVisible = message.Length > 0;
     }
 
-    private async Task ConnectAsync()
+    private async Task ConnectAsync(string? importedSession = null)
     {
-        if (_checkingSession) return;
-        var (token, error) = ClerkAuth.ParseSessionInput(cookieBox.Text, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        if (_checkingSession || _nativeLogin != null) return;
+        var (token, error) = ClerkAuth.ParseSessionInput(importedSession ?? cookieBox.Text, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         if (token == null) { ShowAccountMessage(error!); return; }
         _checkingSession = true;
-        cookieBox.IsEnabled = btnPasteCookie.IsEnabled = btnSaveCookie.IsEnabled = btnLogout.IsEnabled = false;
+        cookieBox.IsEnabled = btnPasteCookie.IsEnabled = btnSaveCookie.IsEnabled = btnLogout.IsEnabled = btnNativeLogin.IsEnabled = false;
         ShowAccountMessage("Vérification auprès de Suno…");
         var connected = false;
         try
@@ -445,7 +547,7 @@ public partial class MainWindow : Window
         finally
         {
             _checkingSession = false;
-            cookieBox.IsEnabled = btnPasteCookie.IsEnabled = btnSaveCookie.IsEnabled = true;
+            cookieBox.IsEnabled = btnPasteCookie.IsEnabled = btnSaveCookie.IsEnabled = btnNativeLogin.IsEnabled = true;
             RefreshSessionStatus();
         }
         if (connected) await LoadLibraryAsync();
@@ -455,10 +557,12 @@ public partial class MainWindow : Window
     {
         AudioPreview.Stop();
         _previewingClipId = "";
+        _clipLoad?.Cancel();
         _workspaces.Clear();
         _clipsByWs.Clear();
+        _finishedWorkspaces.Clear();
         _selectedClips.Clear();
-        workspaceBox.Items.Clear();
+        workspaceBox.ItemsSource = null;
         RenderClips();
     }
 

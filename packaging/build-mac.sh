@@ -23,6 +23,9 @@ mkdir -p "$app/Contents/MacOS"
 cp "$pub/SunoExporter" "$pub/"*.dylib "$app/Contents/MacOS/"
 cp "$FFMPEG_MAC_BIN" "$app/Contents/MacOS/ffmpeg"
 chmod +x "$app/Contents/MacOS/SunoExporter" "$app/Contents/MacOS/ffmpeg"
+/usr/bin/swiftc -O -target arm64-apple-macos11.0 \
+  "$here/macos/main.swift" "$here/macos/SessionCookie.swift" -o "$app/Contents/MacOS/SunoLogin"
+/usr/bin/codesign --force --sign - "$app/Contents/MacOS/SunoLogin"
 
 cat > "$app/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -33,8 +36,8 @@ cat > "$app/Contents/Info.plist" <<'EOF'
   <key>CFBundleName</key><string>Suno Exporter</string>
   <key>CFBundleDisplayName</key><string>Suno Exporter</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.1.0</string>
-  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleShortVersionString</key><string>1.2.0</string>
+  <key>CFBundleVersion</key><string>4</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
@@ -45,7 +48,7 @@ EOF
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --deep --strict "$app"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
-name="SunoExporter-1.1.0-macos-arm64.zip"
+name="SunoExporter-1.2.0-macos-arm64.zip"
 /usr/bin/ditto -c -k --keepParent "$app" "$stage/$name"
 mv -f "$stage/$name" "$out/$name"
 printf '%s\n' "$out/$name"
