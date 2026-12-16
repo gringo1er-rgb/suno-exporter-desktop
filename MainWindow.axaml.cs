@@ -37,7 +37,9 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         clipList.ItemsSource = _visibleClips;
-        clipList.ItemTemplate = new FuncDataTemplate<SunoApi.Clip>((clip, _) => CreateClipRow(clip), supportsRecycling: false);
+        // Avalonia can call the presenter with null when it clears a virtualized row.
+        clipList.ItemTemplate = new FuncDataTemplate<SunoApi.Clip>(
+            (clip, _) => clip is null ? null : CreateClipRow(clip), supportsRecycling: false);
         Closed += (_, _) => { _clipLoad?.Cancel(); _nativeLogin?.Cancel(); };
         _job.OnUi = p => Dispatcher.UIThread.Post(() => RenderJob(p));
         var s = Settings.Current;
