@@ -28,18 +28,34 @@ Nécessite le SDK .NET 8, `dpkg-deb`, `nsis` (`sudo apt install nsis`) et `unzip
 ```bash
 dotnet publish -c Release -r linux-x64 --self-contained true -o publish/linux-x64
 dotnet publish -c Release -r win-x64   --self-contained true -o publish/win-x64
-dotnet publish -c Release -r osx-arm64 --self-contained true -o publish/osx-arm64
 
 bash packaging/build-deb.sh          # out/suno-exporter_1.0.0_1_amd64.deb
 FFMPEG_WIN_ZIP=/tmp/ffbin/ffmpeg-win.zip bash packaging/build-win.sh  # out/SunoExporter-1.0.0-win64-setup.exe
-FFMPEG_MAC_BIN=/tmp/ffbin/ffmpeg-mac-arm64 bash packaging/build-mac.sh # out/SunoExporter-1.0.0-macos-arm64.zip
 ```
+
+Pour le Mac, publiez dans un dossier vide :
+
+```bash
+dotnet publish -c Release -r osx-arm64 --self-contained true \
+  -p:PublishSingleFile=true -p:DebugType=none -p:Version=1.0.1 -o publish/osx-arm64
+```
+
+Assemblez et signez sur un Mac (transférez `publish/osx-arm64` si la compilation a été faite ailleurs) :
+
+```bash
+FFMPEG_MAC_BIN=/chemin/vers/ffmpeg-arm64 bash packaging/build-mac.sh
+mkdir -p out/macos-smoke
+ditto -x -k out/SunoExporter-1.0.1-macos-arm64.zip out/macos-smoke
+bash tests/smoke-macos.sh out/macos-smoke/SunoExporter.app
+```
+
+Le test de lancement exige une session graphique macOS ouverte.
 
 Tests du cœur (crypto Mango, sidecar, ID3, durées) : `cd tests && dotnet run`.
 
 ## macOS : première ouverture
 
-Le paquet n'est pas signé (pas de compte développeur Apple) : au premier lancement, **clic droit sur l'app → Ouvrir → Ouvrir** (ou `xattr -dr com.apple.quarantine SunoExporter.app`).
+Téléchargez la [version macOS Apple Silicon 1.0.1](https://github.com/gringo1er-rgb/suno-exporter-desktop/releases/tag/macos-v1.0.1) et remplacez l'ancienne app dans Applications. Le paquet est signé ad hoc mais n'est pas notarié par Apple. Si macOS demande une confirmation, tentez l'ouverture, fermez l'alerte, puis allez dans **Réglages Système → Confidentialité et sécurité → Ouvrir quand même** et confirmez. Voir [l'aide Apple](https://support.apple.com/fr-fr/102445).
 
 ## Licence
 

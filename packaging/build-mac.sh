@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
-# Assemble le paquet macOS (arm64) : SunoExporter.app + ffmpeg, zippé.
-# Non signé : au premier lancement, clic droit → Ouvrir (Gatekeeper).
+# Assemble et signe sur macOS une publication .NET autonome mono-fichier.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(dirname "$here")"
-pub="$root/publish/osx-arm64"
-ffbin="${FFMPEG_MAC_BIN:-/tmp/ffbin/ffmpeg-mac-arm64}"
-app="$root/out/SunoExporter.app"
-rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-
-cp -a "$pub"/. "$app/Contents/MacOS/"
-if [[ -f "$root/assets/AppIcon.icns" ]]; then cp "$root/assets/AppIcon.icns" "$app/Contents/Resources/"; fi
-if [[ -f "$ffbin" ]]; then
-  cp "$ffbin" "$app/Contents/MacOS/ffmpeg"
-  chmod +x "$app/Contents/MacOS/ffmpeg"
+[[ "$(uname -s)" == Darwin ]] || { echo 'Le paquet final doit être signé sur macOS.' >&2; exit 1; }
+pub="${PUBLISH_DIR:-$root/publish/osx-arm64}"
+: "${FFMPEG_MAC_BIN:?Indiquez le binaire ffmpeg pour macOS arm64.}"
+[[ -f "$pub/SunoExporter" && -x "$FFMPEG_MAC_BIN" ]] || { echo 'Publication .NET ou binaire ffmpeg introuvable.' >&2; exit 1; }
+shopt -s nullglob
+managed=("$pub/"*.dll)
+if (( ${#managed[@]} )); then
+  echo 'Publication attendue : dotnet publish avec -p:PublishSingleFile=true.' >&2
+  exit 1
 fi
-chmod +x "$app/Contents/MacOS/SunoExporter"
+
+out="${OUT_DIR:-$root/out}"
+mkdir -p "$out"
+stage="$(mktemp -d "$out/.macos-build.XXXXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+app="$stage/SunoExporter.app"
+mkdir -p "$app/Contents/MacOS"
+cp "$pub/SunoExporter" "$pub/"*.dylib "$app/Contents/MacOS/"
+cp "$FFMPEG_MAC_BIN" "$app/Contents/MacOS/ffmpeg"
+chmod +x "$app/Contents/MacOS/SunoExporter" "$app/Contents/MacOS/ffmpeg"
 
 cat > "$app/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -26,12 +33,19 @@ cat > "$app/Contents/Info.plist" <<'EOF'
   <key>CFBundleName</key><string>Suno Exporter</string>
   <key>CFBundleDisplayName</key><string>Suno Exporter</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.0.1</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 EOF
 
-cd "$root/out" && zip -qry SunoExporter-1.0.0-macos-arm64.zip SunoExporter.app
-ls -la SunoExporter-1.0.0-macos-arm64.zip
+# Les bibliothèques et ffmpeg portent déjà leur signature native. La
+# signature ad hoc du bundle signe en même temps le lanceur apphost.
+/usr/bin/codesign --force --sign - "$app"
+/usr/bin/codesign --verify --deep --strict "$app"
+/usr/bin/plutil -lint "$app/Contents/Info.plist"
+name="SunoExporter-1.0.1-macos-arm64.zip"
+/usr/bin/ditto -c -k --keepParent "$app" "$stage/$name"
+mv -f "$stage/$name" "$out/$name"
+printf '%s\n' "$out/$name"
