@@ -31,9 +31,10 @@ public class SunoApi
         return $"{{\"token\":\"{inner}\"}}";
     }
 
-    private static async Task<JsonElement> Request(string path, string? body = null)
+    private static async Task<JsonElement> Request(string path, string? body = null,
+        string? explicitToken = null, CancellationToken cancellationToken = default)
     {
-        var token = await ClerkAuth.AccessTokenAsync()
+        var token = explicitToken ?? await ClerkAuth.AccessTokenAsync()
             ?? throw new SunoException("Non connecté à Suno");
         using var req = new HttpRequestMessage(body != null ? HttpMethod.Post : HttpMethod.Get, ApiBase + path);
         req.Headers.Add("User-Agent", Ua);
@@ -44,11 +45,31 @@ public class SunoApi
         req.Headers.TryAddWithoutValidation("browser-token", BrowserToken());
         req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
         if (body != null) req.Content = new StringContent(body, Encoding.UTF8, "application/json");
-        using var resp = await Http.SendAsync(req);
-        var text = await resp.Content.ReadAsStringAsync();
+        using var resp = await Http.SendAsync(req, cancellationToken);
         if (!resp.IsSuccessStatusCode)
-            throw new SunoException($"HTTP {(int)resp.StatusCode} sur {path}");
-        return JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "{}" : text).RootElement.Clone();
+            throw new HttpRequestException($"HTTP {(int)resp.StatusCode} sur {path}", null, resp.StatusCode);
+        var text = await resp.Content.ReadAsStringAsync(cancellationToken);
+        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "{}" : text);
+        return doc.RootElement.Clone();
+    }
+
+    private const string WorkspaceQuery = "&sort=created_at&show_trashed=false&exclude_shared=false";
+
+    public static async Task<bool> VerifySessionAsync(string session, CancellationToken cancellationToken)
+    {
+        var token = await ClerkAuth.ExchangeSessionAsync(session, cancellationToken);
+        if (token == null) return false;
+        try
+        {
+            var data = await Request("/api/project/me?page=1" + WorkspaceQuery,
+                explicitToken: token, cancellationToken: cancellationToken);
+            if (data.ValueKind == JsonValueKind.Object && (data.TryGetProperty("projects", out var projects) && projects.ValueKind == JsonValueKind.Array
+                || data.TryGetProperty("data", out var nested) && nested.ValueKind == JsonValueKind.Object
+                    && nested.TryGetProperty("projects", out projects) && projects.ValueKind == JsonValueKind.Array))
+                return true;
+            throw new SunoException("Réponse inattendue de Suno.");
+        }
+        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Unauthorized) { return false; }
     }
 
     public async Task<List<Workspace>> WorkspacesAsync()
@@ -56,7 +77,7 @@ public class SunoApi
         var outp = new List<Workspace>();
         for (int page = 1; page <= 20; page++)
         {
-            var data = await Request($"/api/project/me?page={page}&sort=created_at&show_trashed=false&exclude_shared=false");
+            var data = await Request($"/api/project/me?page={page}" + WorkspaceQuery);
             var arr = data.TryGetProperty("projects", out var p) ? p
                 : data.TryGetProperty("data", out var d) && d.TryGetProperty("projects", out var p2) ? p2
                 : default;

@@ -4,7 +4,7 @@ Portage Windows / macOS / Ubuntu de l'app Android [Suno Exporter](https://github
 
 ## Fonctions (reprises de l'Android, toutes validées)
 
-- **Connexion compte Suno** : coller le cookie `__session` (onglet Compte) — la valeur se récupère dans les outils développeur du navigateur sur suno.com. Échange automatique contre les JWT d'accès via Clerk, comme le site.
+- **Connexion compte Suno** : l’onglet Compte propose **Ouvrir la connexion Suno** dans le navigateur habituel, une aide pour récupérer `__session`, puis **Coller** et **Vérifier et connecter**. L’import de la session est manuel ; l’application ne lit pas les cookies du navigateur et ne demande pas le mot de passe. Ne partagez jamais cette valeur.
 - **Bibliothèque** : liste des médiathèques et de toutes les pistes, recherche, sélection multiple (Tout / Rien).
 - **Aperçu audio avant export** : bouton ▶ sur chaque piste (télécharge, déchiffre en cache, lit ; re-taper = stop).
 - **Export M4A + TXT** : droits Mango (`POST /api/mango/rights`), KEK = SHA-256 du JWT (repli `glt`), enveloppes AES-GCM, média AES-CTR ; sidecar TXT complet (artiste, tags, modèle, durée, paroles, prompt, URL de pochette).
@@ -29,15 +29,15 @@ Nécessite le SDK .NET 8, `dpkg-deb`, `nsis` (`sudo apt install nsis`) et `unzip
 dotnet publish -c Release -r linux-x64 --self-contained true -o publish/linux-x64
 dotnet publish -c Release -r win-x64   --self-contained true -o publish/win-x64
 
-bash packaging/build-deb.sh          # out/suno-exporter_1.0.0_1_amd64.deb
-FFMPEG_WIN_ZIP=/tmp/ffbin/ffmpeg-win.zip bash packaging/build-win.sh  # out/SunoExporter-1.0.0-win64-setup.exe
+bash packaging/build-deb.sh          # out/suno-exporter_1.1.0_1_amd64.deb
+FFMPEG_WIN_ZIP=/tmp/ffbin/ffmpeg-win.zip bash packaging/build-win.sh  # out/SunoExporter-1.1.0-win64-setup.exe
 ```
 
 Pour le Mac, publiez dans un dossier vide :
 
 ```bash
 dotnet publish -c Release -r osx-arm64 --self-contained true \
-  -p:PublishSingleFile=true -p:DebugType=none -p:Version=1.0.1 -o publish/osx-arm64
+  -p:PublishSingleFile=true -p:DebugType=none -o publish/osx-arm64
 ```
 
 Assemblez et signez sur un Mac (transférez `publish/osx-arm64` si la compilation a été faite ailleurs) :
@@ -45,7 +45,7 @@ Assemblez et signez sur un Mac (transférez `publish/osx-arm64` si la compilatio
 ```bash
 FFMPEG_MAC_BIN=/chemin/vers/ffmpeg-arm64 bash packaging/build-mac.sh
 mkdir -p out/macos-smoke
-ditto -x -k out/SunoExporter-1.0.1-macos-arm64.zip out/macos-smoke
+ditto -x -k out/SunoExporter-1.1.0-macos-arm64.zip out/macos-smoke
 bash tests/smoke-macos.sh out/macos-smoke/SunoExporter.app
 ```
 
@@ -55,7 +55,7 @@ Tests du cœur (crypto Mango, sidecar, ID3, durées) : `cd tests && dotnet run`.
 
 ## macOS : première ouverture
 
-Téléchargez la [version macOS Apple Silicon 1.0.1](https://github.com/gringo1er-rgb/suno-exporter-desktop/releases/tag/macos-v1.0.1) et remplacez l'ancienne app dans Applications. Le paquet est signé ad hoc mais n'est pas notarié par Apple. Si macOS demande une confirmation, tentez l'ouverture, fermez l'alerte, puis allez dans **Réglages Système → Confidentialité et sécurité → Ouvrir quand même** et confirmez. Voir [l'aide Apple](https://support.apple.com/fr-fr/102445).
+Téléchargez la [version macOS Apple Silicon](https://github.com/gringo1er-rgb/suno-exporter-desktop/releases/latest) et remplacez l'ancienne app dans Applications. Le paquet est signé ad hoc mais n'est pas notarié par Apple. Si macOS demande une confirmation, tentez l'ouverture, fermez l'alerte, puis allez dans **Réglages Système → Confidentialité et sécurité → Ouvrir quand même** et confirmez. Voir [l'aide Apple](https://support.apple.com/fr-fr/102445).
 
 ## Licence
 

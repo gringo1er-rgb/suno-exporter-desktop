@@ -12,6 +12,7 @@
             <TextBox x:Name="searchBox" Width="220" Watermark="Rechercher…"/>
             <Button x:Name="btnReload">↻</Button>
             <Button x:Name="btnAllLib">Tout / Rien</Button>
+            <Button x:Name="btnAccount" Classes="accent" IsVisible="False">Se connecter</Button>
             <TextBlock x:Name="libStatus" VerticalAlignment="Center" Margin="8,0,0,0" Opacity="0.7"/>
           </StackPanel>
           <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
@@ -41,15 +42,26 @@
         </DockPanel>
       </TabItem>
       <TabItem Header="Compte">
-        <StackPanel Spacing="10" MaxWidth="640" HorizontalAlignment="Left">
-          <TextBlock x:Name="sessionStatus" FontWeight="Bold"/>
-          <TextBlock TextWrapping="Wrap" Opacity="0.8"
-            Text="Connexion : sur suno.com (navigateur), F12 → Application/Cookies → copiez la valeur du cookie __session, puis collez-la ici. (L'authentification Google se fait donc dans votre navigateur.)"/>
-          <TextBox x:Name="cookieBox" AcceptsReturn="True" Height="64" Watermark="__session=…"/>
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="10" MaxWidth="640" HorizontalAlignment="Stretch" Margin="12,8">
+          <TextBlock Text="Connexion à Suno" FontSize="22" FontWeight="Bold"/>
+          <TextBlock x:Name="sessionStatus" FontWeight="SemiBold"/>
+          <TextBlock Text="1. Connecte-toi sur Suno dans ton navigateur habituel." TextWrapping="Wrap"/>
+          <Button x:Name="btnOpenSuno" Classes="accent" FontWeight="Bold">Ouvrir la connexion Suno ↗</Button>
+          <TextBlock Text="2. Importe ta session pour ouvrir ta bibliothèque dans l’application." TextWrapping="Wrap"/>
+          <Expander x:Name="sessionHelp" Header="Où trouver la valeur de session ?" HorizontalAlignment="Stretch">
+            <TextBlock TextWrapping="Wrap"
+              Text="Une fois connecté sur suno.com, ouvre l’inspecteur du navigateur. Dans Chrome ou Edge : Application → Cookies. Dans Firefox : Stockage → Cookies. Dans Safari : Développement → Afficher l’inspecteur web → Stockage → Cookies (active d’abord les fonctions de développement dans Safari → Réglages → Avancées). Sélectionne https://suno.com et copie la valeur de la ligne __session. Ne partage jamais cette valeur et ne saisis pas ton mot de passe ici."/>
+          </Expander>
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBox x:Name="cookieBox" PasswordChar="●" Watermark="Valeur de session Suno" AutomationProperties.Name="Valeur de session Suno"/>
+            <Button x:Name="btnPasteCookie" Grid.Column="1" Margin="8,0,0,0">Coller</Button>
+          </Grid>
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button x:Name="btnSaveCookie">Enregistrer la session</Button>
-            <Button x:Name="btnLogout">Déconnecter</Button>
+            <Button x:Name="btnSaveCookie" Classes="accent">Vérifier et connecter</Button>
+            <Button x:Name="btnLogout">Déconnecter l’application</Button>
           </StackPanel>
+          <TextBlock x:Name="accountMessage" TextWrapping="Wrap" IsVisible="False"/>
           <Separator/>
           <TextBlock Text="Dossier d'export" FontWeight="Bold"/>
           <StackPanel Orientation="Horizontal" Spacing="8">
@@ -68,6 +80,7 @@
           <TextBlock TextWrapping="Wrap" Opacity="0.7"
             Text="La conversion MP3 utilise ffmpeg (fourni avec l'installation, sinon : sudo apt install ffmpeg)."/>
         </StackPanel>
+        </ScrollViewer>
       </TabItem>
     </TabControl>
   </DockPanel>

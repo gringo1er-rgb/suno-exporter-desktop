@@ -109,6 +109,17 @@ class Tests
               && Jobs.FileNameFor(back, "title") == "Jingle Bells"
               && Jobs.FileNameFor(back, "artist_title") == "El Gringo - Jingle Bells", "patterns de nom");
 
+        // Import manuel : bords du texte copié, mauvais format et expiration.
+        var now = 1_800_000_000L;
+        static string Jwt(long exp) => "e30." + Convert.ToBase64String(Encoding.UTF8.GetBytes(
+            JsonSerializer.Serialize(new { sid = "sess_test", exp }))).TrimEnd('=').Replace('+', '-').Replace('/', '_') + ".c2ln";
+        var validSession = Jwt(now + 60);
+        Check(ClerkAuth.ParseSessionInput("  __session=" + validSession + ";\n", now) == (validSession, null), "session copiée avec préfixe et point-virgule");
+        Check(ClerkAuth.ParseSessionInput(validSession, now) == (validSession, null), "valeur seule acceptée");
+        Check(ClerkAuth.ParseSessionInput("e30.e30.", now).Token is null, "session incomplète rejetée");
+        Check(ClerkAuth.ParseSessionInput(Jwt(now), now).Error?.Contains("expiré") == true, "session expirée signalée");
+        Check(ClerkAuth.ParseSessionInput("mot de passe", now).Token is null, "texte non JWT rejeté");
+
         Console.WriteLine(failures == 0 ? "TOUS LES TESTS PASSENT" : $"{failures} ÉCHEC(S)");
         return failures == 0 ? 0 : 1;
     }

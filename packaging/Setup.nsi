@@ -1,8 +1,9 @@
 ; Installeur Windows — Suno Exporter (construit avec makensis sous Linux)
 !include "MUI2.nsh"
 
+!define APP_VERSION "1.1.0"
 Name "Suno Exporter"
-OutFile "SunoExporter-1.0.0-win64-setup.exe"
+OutFile "SunoExporter-${APP_VERSION}-win64-setup.exe"
 InstallDir "$PROGRAMFILES64\Suno Exporter"
 InstallDirRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunoExporter" "InstallLocation"
 RequestExecutionLevel admin
@@ -34,7 +35,7 @@ Section "Suno Exporter" SecMain
   CreateShortCut "$DESKTOP\Suno Exporter.lnk" "$INSTDIR\SunoExporter.exe"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunoExporter" "DisplayName" "Suno Exporter"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunoExporter" "DisplayVersion" "1.0.0"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunoExporter" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunoExporter" "Publisher" "Hervé Del Aguila"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunoExporter" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunoExporter" "UninstallString" "$INSTDIR\uninstall.exe"

@@ -22,6 +22,9 @@ public partial class MainWindow : Window
     private JobProgress _job = new();
     private string _previewingClipId = "";
     private bool _jobWasRunning;
+    private bool _checkingSession;
+    private bool _sessionVerified;
+    private bool _sessionRejected;
 
     public MainWindow()
     {
@@ -31,8 +34,16 @@ public partial class MainWindow : Window
         folderBox.Text = s.ExportFolder;
         patternBox.SelectedIndex = s.NamePattern switch { "title" => 1, "artist_title" => 2, _ => 0 };
         deleteSourcesCheck.IsChecked = s.DeleteSourcesAfterConvert;
-        cookieBox.Text = s.SessionCookie;
 
+        btnAccount.Click += (_, _) => tabs.SelectedIndex = 2;
+        btnOpenSuno.Click += (_, _) => OpenSunoLogin();
+        btnPasteCookie.Click += async (_, _) => await PasteSessionAsync();
+        cookieBox.KeyDown += async (_, e) =>
+        {
+            if (e.Key != Avalonia.Input.Key.Enter) return;
+            e.Handled = true;
+            await ConnectAsync();
+        };
         btnReload.Click += async (_, _) => await LoadLibraryAsync();
         workspaceBox.SelectionChanged += async (_, _) => await EnsureClipsLoadedAsync();
         searchBox.TextChanged += (_, _) => RenderClips();
@@ -40,7 +51,7 @@ public partial class MainWindow : Window
         btnExport.Click += async (_, _) => await StartExportAsync();
         btnAllFiles.Click += (_, _) => ToggleAllFiles();
         btnConvert.Click += async (_, _) => await StartConvertAsync();
-        btnSaveCookie.Click += (_, _) => SaveCookie();
+        btnSaveCookie.Click += async (_, _) => await ConnectAsync();
         btnLogout.Click += (_, _) => Logout();
         btnBrowse.Click += async (_, _) => await BrowseFolderAsync();
         folderBox.LostFocus += (_, _) => SaveSettings();
@@ -49,6 +60,7 @@ public partial class MainWindow : Window
 
         RefreshSessionStatus();
         UpdateFileControls();
+        if (ClerkAuth.SessionCookie == null) tabs.SelectedIndex = 2;
         _ = LoadLibraryAsync();
     }
 
@@ -56,15 +68,22 @@ public partial class MainWindow : Window
 
     private async Task LoadLibraryAsync()
     {
-        if (string.IsNullOrEmpty(ClerkAuth.SessionCookie))
+        var session = ClerkAuth.SessionCookie;
+        if (session == null || ClerkAuth.DecodeJwt(session) is { Exp: > 0 } claims
+            && claims.Exp <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
         {
-            libStatus.Text = "Collez votre cookie __session dans l'onglet Compte.";
+            libStatus.Text = "Connexion requise";
             return;
         }
         libStatus.Text = "Chargement…";
         try
         {
-            _workspaces = await _api.WorkspacesAsync();
+            var workspaces = await _api.WorkspacesAsync();
+            if (ClerkAuth.SessionCookie != session) return;
+            _sessionVerified = true;
+            _sessionRejected = false;
+            RefreshSessionStatus();
+            _workspaces = workspaces;
             _clipsByWs.Clear();
             workspaceBox.Items.Clear();
             foreach (var w in _workspaces) workspaceBox.Items.Add($"{w.Name} ({(w.ClipCount >= 0 ? w.ClipCount.ToString() : "…")})");
@@ -72,7 +91,15 @@ public partial class MainWindow : Window
             libStatus.Text = $"{_workspaces.Count} médiathèque(s)";
             await EnsureClipsLoadedAsync();
         }
-        catch (Exception e) { libStatus.Text = e.Message; }
+        catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+        {
+            if (ClerkAuth.SessionCookie != session) return;
+            _sessionVerified = false;
+            _sessionRejected = true;
+            RefreshSessionStatus();
+            libStatus.Text = "Reconnecte-toi à Suno";
+        }
+        catch (Exception e) { if (ClerkAuth.SessionCookie == session) libStatus.Text = e.Message; }
     }
 
     private async Task EnsureClipsLoadedAsync()
@@ -341,39 +368,133 @@ public partial class MainWindow : Window
 
     // ---------- Compte ----------
 
-    private void SaveCookie()
+    private void OpenSunoLogin()
     {
-        var text = cookieBox.Text?.Trim() ?? "";
-        if (text.StartsWith("__session=")) text = text["__session=".Length..];
-        if (ClerkAuth.DecodeJwt(text) == null)
+        try
         {
-            sessionStatus.Text = "Cookie invalide : valeur __session attendue (JWT).";
-            return;
+            Process.Start(new ProcessStartInfo("https://suno.com/sign-in") { UseShellExecute = true });
+            sessionHelp.IsExpanded = true;
+            ShowAccountMessage("Connecte-toi dans ton navigateur, puis reviens ici pour importer ta session.");
         }
-        Settings.Current.SessionCookie = text;
-        Settings.Current.Save();
-        ClerkAuth.Invalidate();
-        RefreshSessionStatus();
-        _ = LoadLibraryAsync();
+        catch { ShowAccountMessage("Le navigateur n’a pas pu s’ouvrir. Va sur https://suno.com/sign-in."); }
+    }
+
+    private async Task PasteSessionAsync()
+    {
+        try
+        {
+            var value = Clipboard == null ? null : await Clipboard.GetTextAsync();
+            if (string.IsNullOrWhiteSpace(value)) { ShowAccountMessage("Le presse-papiers est vide."); return; }
+            cookieBox.Text = value.Trim();
+            cookieBox.Focus();
+        }
+        catch { ShowAccountMessage("Impossible de lire le presse-papiers. Colle la valeur dans le champ."); }
+    }
+
+    private void ShowAccountMessage(string message)
+    {
+        accountMessage.Text = message;
+        accountMessage.IsVisible = message.Length > 0;
+    }
+
+    private async Task ConnectAsync()
+    {
+        if (_checkingSession) return;
+        var (token, error) = ClerkAuth.ParseSessionInput(cookieBox.Text, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        if (token == null) { ShowAccountMessage(error!); return; }
+        _checkingSession = true;
+        cookieBox.IsEnabled = btnPasteCookie.IsEnabled = btnSaveCookie.IsEnabled = btnLogout.IsEnabled = false;
+        ShowAccountMessage("Vérification auprès de Suno…");
+        var connected = false;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            if (!await SunoApi.VerifySessionAsync(token, timeout.Token))
+            {
+                ShowAccountMessage("Suno n’a pas accepté cette session. Reconnecte-toi dans le navigateur, puis importe la nouvelle valeur.");
+                return;
+            }
+            var settings = Settings.Current;
+            var previous = settings.SessionCookie;
+            settings.SessionCookie = token;
+            try { settings.Save(); }
+            catch
+            {
+                settings.SessionCookie = previous;
+                ShowAccountMessage("Session vérifiée, mais impossible de l’enregistrer sur cet ordinateur.");
+                return;
+            }
+            ClerkAuth.Invalidate();
+            ClearLibrary();
+            _sessionVerified = true;
+            _sessionRejected = false;
+            cookieBox.Text = "";
+            sessionHelp.IsExpanded = false;
+            ShowAccountMessage("");
+            tabs.SelectedIndex = 0;
+            connected = true;
+        }
+        catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.Forbidden)
+        {
+            ShowAccountMessage("Suno a refusé l’accès à la bibliothèque (403). Vérifie ta session dans le navigateur.");
+        }
+        catch (Exception)
+        {
+            ShowAccountMessage("Impossible de vérifier la session auprès de Suno. Vérifie ta connexion et réessaie.");
+        }
+        finally
+        {
+            _checkingSession = false;
+            cookieBox.IsEnabled = btnPasteCookie.IsEnabled = btnSaveCookie.IsEnabled = true;
+            RefreshSessionStatus();
+        }
+        if (connected) await LoadLibraryAsync();
+    }
+
+    private void ClearLibrary()
+    {
+        AudioPreview.Stop();
+        _previewingClipId = "";
+        _workspaces.Clear();
+        _clipsByWs.Clear();
+        _selectedClips.Clear();
+        workspaceBox.Items.Clear();
+        RenderClips();
     }
 
     private void Logout()
     {
-        Settings.Current.SessionCookie = "";
-        Settings.Current.Save();
+        var settings = Settings.Current;
+        var previous = settings.SessionCookie;
+        settings.SessionCookie = "";
+        try { settings.Save(); }
+        catch
+        {
+            settings.SessionCookie = previous;
+            ShowAccountMessage("Impossible de supprimer la session enregistrée.");
+            return;
+        }
         ClerkAuth.Invalidate();
+        _sessionVerified = _sessionRejected = false;
         cookieBox.Text = "";
         RefreshSessionStatus();
-        clipList.Items.Clear();
+        ClearLibrary();
+        libStatus.Text = "Connexion requise";
+        ShowAccountMessage("Déconnecté de l’application. Ton navigateur reste connecté à Suno.");
     }
 
     private void RefreshSessionStatus()
     {
-        var s = ClerkAuth.SessionCookie;
-        if (s == null) { sessionStatus.Text = "Non connecté"; return; }
-        var claims = ClerkAuth.DecodeJwt(s);
-        var days = claims is { Exp: > 0 } ? (claims.Exp - DateTimeOffset.UtcNow.ToUnixTimeSeconds()) / 86400 : -1;
-        sessionStatus.Text = days >= 0 ? $"Connecté — session valide encore {days} jour(s)" : "Connecté";
+        var session = ClerkAuth.SessionCookie;
+        var expired = session != null && ClerkAuth.DecodeJwt(session) is { Exp: > 0 } claims
+            && claims.Exp <= DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        sessionStatus.Text = session == null ? "Non connecté"
+            : expired ? "Session expirée"
+            : _sessionRejected ? "Session refusée par Suno"
+            : _sessionVerified ? "Connecté à Suno"
+            : "Session enregistrée — en attente de vérification";
+        btnLogout.IsEnabled = session != null && !_checkingSession;
+        btnAccount.IsVisible = session == null || expired || _sessionRejected;
     }
 
     private void SaveSettings()
