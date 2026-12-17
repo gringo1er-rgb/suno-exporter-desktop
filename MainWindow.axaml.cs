@@ -96,6 +96,7 @@ public partial class MainWindow : Window
     private async Task ResumePendingLoginAsync()
     {
         var pending = BrowserLogin.ReadPendingMarker();
+        BrowserLogin.CleanOrphanLoginWindows(pending?.Pid ?? -1);
         if (pending == null) return;
         tabs.SelectedIndex = 2;
         ShowAccountMessage("Reprise de la connexion en cours dans le navigateur…");
@@ -463,7 +464,7 @@ public partial class MainWindow : Window
     private async Task OpenBrowserLoginAsync()
     {
         if (_browserLogin != null || _checkingSession) return;
-        using var cancel = new CancellationTokenSource(TimeSpan.FromMinutes(6));
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         _browserLogin = cancel;
         btnBrowserLogin.IsEnabled = btnPasteCookie.IsEnabled = btnSaveCookie.IsEnabled =
             btnLogout.IsEnabled = cookieBox.IsEnabled = false;

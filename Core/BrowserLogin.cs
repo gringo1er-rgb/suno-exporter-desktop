@@ -200,6 +200,27 @@ public static class BrowserLogin
         try { File.Delete(PendingMarker); } catch { }
     }
 
+    /** Ferme les fenêtres de connexion orphelines (tentatives avortées, app fermée brutalement). */
+    public static void CleanOrphanLoginWindows(int keepPid)
+    {
+        if (OperatingSystem.IsWindows()) return; // ps non garanti ; orphelins rares sous Windows
+        try
+        {
+            using var ps = Process.Start(new ProcessStartInfo("/bin/ps", "-ax -o pid=,command=")
+            { RedirectStandardOutput = true, UseShellExecute = false });
+            string? line;
+            while ((line = ps!.StandardOutput.ReadLine()) != null)
+            {
+                if (!line.Contains("suno-login-") || !line.Contains("user-data-dir")) continue;
+                var pidText = line.TrimStart().Split(' ', 2)[0];
+                if (!int.TryParse(pidText, out var pid) || pid == keepPid || pid == Environment.ProcessId) continue;
+                try { Process.GetProcessById(pid).Kill(entireProcessTree: true); } catch { }
+            }
+            ps.WaitForExit(5000);
+        }
+        catch { }
+    }
+
     /** Parcours complet : lance le navigateur, attend la connexion, la récupère, referme tout. */
     public static async Task<string?> GetSessionAsync(CancellationToken ct)
     {
