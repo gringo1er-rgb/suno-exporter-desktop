@@ -28,8 +28,7 @@ public partial class MainWindow : Window
     private string _previewingClipId = "";
     private bool _jobWasRunning;
     private bool _checkingSession;
-    private CancellationTokenSource? _nativeLogin;
-    private static string NativeLoginPath => Path.Combine(AppContext.BaseDirectory, "SunoLogin");
+    private CancellationTokenSource? _browserLogin;
     private bool _sessionVerified;
     private bool _sessionRejected;
 
@@ -40,7 +39,7 @@ public partial class MainWindow : Window
         // Avalonia can call the presenter with null when it clears a virtualized row.
         clipList.ItemTemplate = new FuncDataTemplate<SunoApi.Clip>(
             (clip, _) => clip is null ? null : CreateClipRow(clip), supportsRecycling: false);
-        Closed += (_, _) => { _clipLoad?.Cancel(); _nativeLogin?.Cancel(); };
+        Closed += (_, _) => { _clipLoad?.Cancel(); _browserLogin?.Cancel(); };
         _job.OnUi = p => Dispatcher.UIThread.Post(() => RenderJob(p));
         var s = Settings.Current;
         folderBox.Text = s.ExportFolder;
@@ -48,9 +47,12 @@ public partial class MainWindow : Window
         deleteSourcesCheck.IsChecked = s.DeleteSourcesAfterConvert;
 
         btnAccount.Click += (_, _) => tabs.SelectedIndex = 2;
-        btnOpenSuno.Click += (_, _) => OpenSunoLogin();
-        btnNativeLogin.IsVisible = OperatingSystem.IsMacOS() && File.Exists(NativeLoginPath);
-        btnNativeLogin.Click += async (_, _) => await OpenNativeSunoLoginAsync();
+        btnBrowserLogin.Click += async (_, _) => await OpenBrowserLoginAsync();
+        if (BrowserLogin.FindBrowser() == null)
+        {
+            btnBrowserLogin.IsEnabled = false;
+            btnBrowserLogin.Content = "Navigateur Chrome/Edge introuvable — import manuel ci-dessous";
+        }
         btnPasteCookie.Click += async (_, _) => await PasteSessionAsync();
         cookieBox.KeyDown += async (_, e) =>
         {
@@ -434,50 +436,28 @@ public partial class MainWindow : Window
 
     // ---------- Compte ----------
 
-    private void OpenSunoLogin()
+    private async Task OpenBrowserLoginAsync()
     {
-        try
-        {
-            Process.Start(new ProcessStartInfo("https://suno.com/sign-in") { UseShellExecute = true });
-            sessionHelp.IsExpanded = true;
-            ShowAccountMessage("Connecte-toi dans ton navigateur, puis reviens ici pour importer ta session.");
-        }
-        catch { ShowAccountMessage("Le navigateur n’a pas pu s’ouvrir. Va sur https://suno.com/sign-in."); }
-    }
-
-    private async Task OpenNativeSunoLoginAsync()
-    {
-        if (_nativeLogin != null || _checkingSession) return;
-        using var cancel = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-        _nativeLogin = cancel;
-        btnNativeLogin.IsEnabled = btnSaveCookie.IsEnabled = btnPasteCookie.IsEnabled = cookieBox.IsEnabled = false;
-        btnLogout.IsEnabled = false;
+        if (_browserLogin != null || _checkingSession) return;
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMinutes(6));
+        _browserLogin = cancel;
+        btnBrowserLogin.IsEnabled = btnPasteCookie.IsEnabled = btnSaveCookie.IsEnabled =
+            btnLogout.IsEnabled = cookieBox.IsEnabled = false;
         string? value = null;
-        ShowAccountMessage("Connecte-toi dans la fenêtre Suno, puis clique sur « Utiliser cette session ».");
+        ShowAccountMessage("Le navigateur s’ouvre… connecte-toi, cette fenêtre récupérera la session toute seule.");
         try
         {
-            using var child = Process.Start(new ProcessStartInfo(NativeLoginPath)
-            {
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-            }) ?? throw new InvalidOperationException();
-            using var registration = cancel.Token.Register(() =>
-            {
-                try { if (!child.HasExited) child.Kill(); } catch (InvalidOperationException) { }
-                catch (System.ComponentModel.Win32Exception) { }
-            });
-            var fromHelper = child.StandardOutput.ReadToEndAsync(cancel.Token);
-            await child.WaitForExitAsync(cancel.Token);
-            if (child.ExitCode != 0) throw new InvalidOperationException();
-            value = await fromHelper;
-            if (string.IsNullOrEmpty(value)) ShowAccountMessage("Connexion fermée sans importer de session.");
+            value = await BrowserLogin.GetSessionAsync(cancel.Token);
+            if (value == null) ShowAccountMessage("Connexion fermée sans session détectée. Réessaie ou utilise l’import manuel.");
         }
-        catch (OperationCanceledException) { ShowAccountMessage("Connexion intégrée interrompue."); }
-        catch { ShowAccountMessage("La fenêtre intégrée n’a pas pu terminer la connexion. Essaie dans ton navigateur."); }
+        catch (OperationCanceledException) { ShowAccountMessage("Connexion interrompue (délai dépassé)."); }
+        catch (SunoException e) { ShowAccountMessage(e.Message); }
+        catch { ShowAccountMessage("Le navigateur n’a pas pu être piloté. Utilise l’import manuel ci-dessous."); }
         finally
         {
-            _nativeLogin = null;
-            btnNativeLogin.IsEnabled = btnSaveCookie.IsEnabled = btnPasteCookie.IsEnabled = cookieBox.IsEnabled = true;
+            _browserLogin = null;
+            btnPasteCookie.IsEnabled = btnSaveCookie.IsEnabled = cookieBox.IsEnabled = true;
+            btnBrowserLogin.IsEnabled = BrowserLogin.FindBrowser() != null;
             RefreshSessionStatus();
         }
         if (!string.IsNullOrEmpty(value)) await ConnectAsync(value);
@@ -503,11 +483,11 @@ public partial class MainWindow : Window
 
     private async Task ConnectAsync(string? importedSession = null)
     {
-        if (_checkingSession || _nativeLogin != null) return;
+        if (_checkingSession || _browserLogin != null) return;
         var (token, error) = ClerkAuth.ParseSessionInput(importedSession ?? cookieBox.Text, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         if (token == null) { ShowAccountMessage(error!); return; }
         _checkingSession = true;
-        cookieBox.IsEnabled = btnPasteCookie.IsEnabled = btnSaveCookie.IsEnabled = btnLogout.IsEnabled = btnNativeLogin.IsEnabled = false;
+        cookieBox.IsEnabled = btnPasteCookie.IsEnabled = btnSaveCookie.IsEnabled = btnLogout.IsEnabled = btnBrowserLogin.IsEnabled = false;
         ShowAccountMessage("Vérification auprès de Suno…");
         var connected = false;
         try
@@ -549,7 +529,7 @@ public partial class MainWindow : Window
         finally
         {
             _checkingSession = false;
-            cookieBox.IsEnabled = btnPasteCookie.IsEnabled = btnSaveCookie.IsEnabled = btnNativeLogin.IsEnabled = true;
+            cookieBox.IsEnabled = btnPasteCookie.IsEnabled = btnSaveCookie.IsEnabled = btnBrowserLogin.IsEnabled = true;
             RefreshSessionStatus();
         }
         if (connected) await LoadLibraryAsync();

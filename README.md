@@ -4,7 +4,7 @@ Portage Windows / macOS / Ubuntu de l'app Android [Suno Exporter](https://github
 
 ## Fonctions (reprises de l'Android, toutes validées)
 
-- **Connexion compte Suno** : sur macOS Apple Silicon, **Se connecter dans l’application** ouvre le vrai site Suno dans une fenêtre WebKit isolée. Après identification, **Utiliser cette session** transmet la session de la fenêtre à l’application, qui la vérifie auprès de Suno. Rien à copier. Si le fournisseur de connexion refuse la fenêtre intégrée, utilisez le navigateur habituel. Sur Windows et Ubuntu, **Ouvrir la connexion Suno** lance le navigateur et l’aide guide encore l’import manuel. Ne partagez jamais le cookie `__session`.
+- **Connexion compte Suno** : **Se connecter dans le navigateur** (onglet Compte) lance Chrome/Edge/Chromium dans un profil temporaire isolé ; l’utilisateur se connecte normalement (Google, 2FA, passkeys, confirmation téléphone) et l’application récupère la session seule, sans copie de cookie. L’import manuel du cookie `__session` reste le repli si aucun navigateur n’est trouvé ou si la fenêtre ne se ferme pas. Ne partagez jamais le cookie `__session`.
 - **Bibliothèque** : affichage dès les premières pages, puis chargement progressif des autres titres, recherche et sélection multiple (Tout / Rien). Si une page échoue, les titres déjà chargés restent visibles.
 - **Fichiers** : affiche les sources M4A/WAV, les métadonnées TXT et les MP3 du dossier sélectionné. Boutons **Actualiser** et **Choisir le dossier…** dans l’onglet.
 - **Aperçu audio avant export** : bouton ▶ sur chaque piste (télécharge, déchiffre en cache, lit ; re-taper = stop).
@@ -30,8 +30,8 @@ Nécessite le SDK .NET 8, `dpkg-deb`, `nsis` (`sudo apt install nsis`) et `unzip
 dotnet publish -c Release -r linux-x64 --self-contained true -o publish/linux-x64
 dotnet publish -c Release -r win-x64   --self-contained true -o publish/win-x64
 
-bash packaging/build-deb.sh          # out/suno-exporter_1.2.1_1_amd64.deb
-FFMPEG_WIN_ZIP=/tmp/ffbin/ffmpeg-win.zip bash packaging/build-win.sh  # out/SunoExporter-1.2.1-win64-setup.exe
+bash packaging/build-deb.sh          # out/suno-exporter_1.3.0_1_amd64.deb
+FFMPEG_WIN_ZIP=/tmp/ffbin/ffmpeg-win.zip bash packaging/build-win.sh  # out/SunoExporter-1.3.0-win64-setup.exe
 ```
 
 Pour le Mac, publiez dans un dossier vide :
@@ -46,7 +46,7 @@ Assemblez et signez sur un Mac (transférez `publish/osx-arm64` si la compilatio
 ```bash
 FFMPEG_MAC_BIN=/chemin/vers/ffmpeg-arm64 bash packaging/build-mac.sh
 mkdir -p out/macos-smoke
-ditto -x -k out/SunoExporter-1.2.1-macos-arm64.zip out/macos-smoke
+ditto -x -k out/SunoExporter-1.3.0-macos-arm64.zip out/macos-smoke
 bash tests/smoke-macos.sh out/macos-smoke/SunoExporter.app
 ```
 

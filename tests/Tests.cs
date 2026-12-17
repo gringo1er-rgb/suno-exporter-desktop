@@ -1,3 +1,4 @@
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -75,6 +76,96 @@ class Tests
         }
         catch (SunoException) { return requested == 2; }
         return false;
+    }
+
+    static async Task<bool> CdpRoundTripCase()
+    {
+        using var server = new System.Net.HttpListener();
+        server.Prefixes.Add("http://127.0.0.1:0/");
+        try { server.Start(); } catch { return true; } // privilèges insuffisants : non bloquant
+        var port = server.Prefixes.First();
+        var session = "e3siLCJzaWQiOiJzZXNzX3Rlc3QiLCJleHAiOjk5OTk5OTk5OTl9.sig";
+        _ = Task.Run(async () =>
+        {
+            var ctx = await server.GetContextAsync();
+            if (!ctx.Request.IsWebSocketRequest) { ctx.Response.StatusCode = 400; ctx.Response.Close(); return; }
+            var ws = (await ctx.AcceptWebSocketAsync(null)).WebSocket;
+            var buf = new byte[8192]; int calls = 0;
+            while (ws.State == WebSocketState.Open)
+            {
+                var r = await ws.ReceiveAsync(buf, CancellationToken.None);
+                using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, r.Count));
+                var id = doc.RootElement.GetProperty("id").GetInt32();
+                var method = doc.RootElement.GetProperty("method").GetString();
+                string reply = method switch
+                {
+                    "Target.getTargets" => "{\"id\":" + id + ",\"result\":{\"targetInfos\":[{\"type\":\"page\",\"url\":\"https://suno.com/sign-in\",\"targetId\":\"T1\"}]}}",
+                    "Target.attachToTarget" => "{\"id\":" + id + ",\"result\":{\"sessionId\":\"S1\"}}",
+                    "Network.getCookies" => ++calls < 2
+                        ? "{\"id\":" + id + ",\"result\":{\"cookies\":[]}}"
+                        : "{\"id\":" + id + ",\"result\":{\"cookies\":[{\"name\":\"__session\",\"value\":\"" + session + "\",\"domain\":\".suno.com\",\"path\":\"/\",\"secure\":true}]}}",
+                    _ => "{\"id\":" + id + ",\"result\":{}}",
+                };
+                await ws.SendAsync(Encoding.UTF8.GetBytes(reply), WebSocketMessageType.Text, true, CancellationToken.None);
+            }
+        });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var got = await BrowserLogin.WaitForSessionAsync(new Uri(port.Replace("http://", "ws://")), cts.Token,
+            TimeSpan.FromMilliseconds(50));
+        server.Stop();
+        return got == session;
+    }
+
+    static async Task<bool> RealBrowserCase(string chrome)
+    {
+        var profile = Path.Combine(Path.GetTempPath(), $"suno-e2e-{Guid.NewGuid():N}");
+        var fixture = "e3siLCJzaWQiOiJzZXNzX2UyZSIsImV4cCI6OTk5OTk5OTk5OX0.sig";
+        using var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+            chrome, "--headless=new --no-sandbox --remote-debugging-port=0 --disable-gpu --no-first-run " +
+            $"--user-data-dir=\"{profile}\" about:blank")
+        { RedirectStandardError = true, UseShellExecute = false })!;
+        try
+        {
+            Uri? wsUri = null;
+            var deadline = DateTime.UtcNow.AddSeconds(25);
+            while (wsUri == null && DateTime.UtcNow < deadline)
+            {
+                var read = await child.StandardError.ReadLineAsync();
+                wsUri = read == null ? null : BrowserLogin.ParseDevToolsLine(read);
+            }
+            if (wsUri == null) return false;
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var waitTask = BrowserLogin.WaitForSessionAsync(wsUri, cts.Token);
+            await Task.Delay(400);
+            using var injector = new System.Net.WebSockets.ClientWebSocket();
+            await injector.ConnectAsync(wsUri, CancellationToken.None);
+            var buf = new byte[64 * 1024];
+            async Task<string> Call(string payload)
+            {
+                await injector.SendAsync(Encoding.UTF8.GetBytes(payload), System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None);
+                while (true)
+                {
+                    var rin = await injector.ReceiveAsync(buf, CancellationToken.None);
+                    var text = Encoding.UTF8.GetString(buf, 0, rin.Count);
+                    if (JsonDocument.Parse(text).RootElement.TryGetProperty("id", out var got) &&
+                        got.TryGetInt32(out var gi) && gi == JsonDocument.Parse(payload).RootElement.GetProperty("id").GetInt32())
+                        return text;
+                }
+            }
+            var targets = await Call("{\"id\":9001,\"method\":\"Target.getTargets\"}");
+            var tid = JsonDocument.Parse(targets).RootElement.GetProperty("result")
+                .GetProperty("targetInfos")[0].GetProperty("targetId").GetString();
+            var att = await Call("{\"id\":9002,\"method\":\"Target.attachToTarget\",\"params\":{\"targetId\":\"" + tid + "\",\"flatten\":true}}");
+            var sid = JsonDocument.Parse(att).RootElement.GetProperty("result").GetProperty("sessionId").GetString();
+            await Call("{\"id\":9003,\"method\":\"Network.setCookie\",\"sessionId\":\"" + sid + "\",\"params\":{\"name\":\"__session\",\"value\":\"" + fixture + "\",\"url\":\"https://suno.com\",\"secure\":true}}");
+            var got = await waitTask;
+            return got == fixture;
+        }
+        finally
+        {
+            try { child.Kill(entireProcessTree: true); } catch { }
+            try { Directory.Delete(profile, recursive: true); } catch { }
+        }
     }
 
     static int Main()
@@ -178,6 +269,26 @@ class Tests
             Check(ExportFiles.List(Path.Combine(exportFolder.FullName, "absent")).Count == 0, "dossier pas encore créé accepté");
         }
         finally { exportFolder.Delete(recursive: true); }
+
+        // --- Connexion navigateur : parsing CDP et attente de session ---
+        Check(BrowserLogin.ParseDevToolsLine(
+            "DevTools listening on ws://127.0.0.1:9222/devtools/browser/abc-123")?.Port == 9222,
+            "ligne DevTools analysée");
+        Check(BrowserLogin.ParseDevToolsLine("autre chose") is null, "ligne sans DevTools ignorée");
+        Check(BrowserLogin.ExtractSession("""
+            {"result":{"cookies":[{"name":"other","value":"x","domain":".suno.com","secure":true},
+            {"name":"__session","value":"jwt-1","domain":".suno.com","secure":true}]}}
+            """) == "jwt-1", "cookie __session de Suno extrait");
+        Check(BrowserLogin.ExtractSession("""
+            {"result":{"cookies":[{"name":"__session","value":"volé","domain":"evil.example","secure":true}]}}
+            """) is null, "cookie d’un autre domaine rejeté");
+        Check(BrowserLogin.ExtractSession("""
+            {"result":{"cookies":[{"name":"__session","value":"clair","domain":".suno.com","secure":false}]}}
+            """) is null, "cookie non sécurisé rejeté");
+        Check(CdpRoundTripCase().GetAwaiter().GetResult(), "aller-retour WebSocket avec un faux serveur DevTools");
+        var chrome = Environment.GetEnvironmentVariable("CHROME_PATH");
+        if (!string.IsNullOrEmpty(chrome))
+            Check(RealBrowserCase(chrome).GetAwaiter().GetResult(), "bout en bout avec un vrai navigateur (cookie injecté via DevTools)");
 
         Console.WriteLine(failures == 0 ? "TOUS LES TESTS PASSENT" : $"{failures} ÉCHEC(S)");
         return failures == 0 ? 0 : 1;

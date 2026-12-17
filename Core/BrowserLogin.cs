@@ -1,0 +1,205 @@
+using System.Diagnostics;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+
+namespace SunoExporter;
+
+/**
+ * Connexion « tout-en-un » : l'app lance un vrai navigateur (Chrome/Edge/Chromium)
+ * dans un profil temporaire isolé, l'utilisateur se connecte à Suno comme
+ * d'habitude (Google, 2FA, passkeys fonctionnent), puis l'app récupère la
+ * session via le protocole de débogage local et ferme la fenêtre.
+ * Aucun cookie des profils personnels du navigateur n'est lu.
+ */
+public static class BrowserLogin
+{
+    public const string SignInUrl = "https://suno.com/sign-in";
+
+    private static readonly string[] Candidates = BuildCandidates();
+
+    private static string[] BuildCandidates()
+    {
+        if (OperatingSystem.IsWindows())
+            return new[]
+            {
+                @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                @"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                @"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            };
+        if (OperatingSystem.IsMacOS())
+            return new[]
+            {
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            };
+        return new[]
+        {
+            "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
+            "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/microsoft-edge",
+        };
+    }
+
+    public static string? FindBrowser() => Candidates.FirstOrDefault(File.Exists);
+
+    public static string BuildArguments(string profileDir) =>
+        $"--remote-debugging-port=0 --user-data-dir=\"{profileDir}\" --no-first-run " +
+        "--no-default-browser-check --disable-features=DialMediaRouteProvider --new-window " +
+        $"--app={SignInUrl}";
+
+    /** « DevTools listening on ws://127.0.0.1:PORT/devtools/browser/ID » → URI. */
+    public static Uri? ParseDevToolsLine(string line)
+    {
+        var idx = line.IndexOf("DevTools listening on ws://", StringComparison.Ordinal);
+        if (idx < 0) return null;
+        var rest = line[(idx + "DevTools listening on ".Length)..].Trim();
+        return Uri.TryCreate(rest, UriKind.Absolute, out var uri) ? uri : null;
+    }
+
+    /** Filtre la réponse Storage.getCookies : seul le cookie __session de Suno compte. */
+    public static string? ExtractSession(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("result", out var result) ||
+            !result.TryGetProperty("cookies", out var cookies)) return null;
+        foreach (var c in cookies.EnumerateArray())
+        {
+            var name = c.TryGetProperty("name", out var n) ? n.GetString() : null;
+            var domain = c.TryGetProperty("domain", out var d) ? d.GetString() ?? "" : "";
+            var value = c.TryGetProperty("value", out var v) ? v.GetString() : null;
+            var secure = c.TryGetProperty("secure", out var s) && s.GetBoolean();
+            if (name == "__session" && !string.IsNullOrEmpty(value) && secure &&
+                (domain is "suno.com" or ".suno.com"))
+                return value;
+        }
+        return null;
+    }
+
+    /** Se branche sur le navigateur déjà lancé et attend la session Suno. */
+    public static async Task<string?> WaitForSessionAsync(Uri wsUri, CancellationToken ct,
+        TimeSpan? poll = null)
+    {
+        using var ws = new ClientWebSocket();
+        await ws.ConnectAsync(wsUri, ct);
+        var buffer = new byte[256 * 1024];
+        var nextId = 0;
+
+        async Task<string?> Rpc(string method, string? extraParams = null, string? sessionId = null)
+        {
+            var id = ++nextId;
+            var payload = "{\"id\":" + id + ",\"method\":\"" + method + "\""
+                + (sessionId is null ? "" : ",\"sessionId\":\"" + sessionId + "\"")
+                + (extraParams is null ? "" : ",\"params\":" + extraParams) + "}";
+            await ws.SendAsync(Encoding.UTF8.GetBytes(payload), WebSocketMessageType.Text, true, ct);
+            while (true)
+            {
+                var sb = new StringBuilder();
+                WebSocketReceiveResult r;
+                do
+                {
+                    r = await ws.ReceiveAsync(buffer, ct);
+                    if (r.MessageType == WebSocketMessageType.Close) return null;
+                    sb.Append(Encoding.UTF8.GetString(buffer, 0, r.Count));
+                } while (!r.EndOfMessage);
+                using var doc = JsonDocument.Parse(sb.ToString());
+                if (doc.RootElement.TryGetProperty("id", out var got) &&
+                    got.TryGetInt32(out var gi) && gi == id) return sb.ToString();
+            }
+        }
+
+        string? sessionId = null;
+        while (!ct.IsCancellationRequested)
+        {
+            if (sessionId == null)
+            {
+                var targets = await Rpc("Target.getTargets");
+                string? pageId = null;
+                if (targets != null)
+                {
+                    using var doc = JsonDocument.Parse(targets);
+                    if (doc.RootElement.TryGetProperty("result", out var res) &&
+                        res.TryGetProperty("targetInfos", out var infos))
+                    {
+                        foreach (var t in infos.EnumerateArray())
+                        {
+                            if (Str2(t, "type") != "page") continue;
+                            var url = Str2(t, "url");
+                            if (url.Contains("suno.com")) { pageId = Str2(t, "targetId"); break; }
+                            pageId ??= Str2(t, "targetId");
+                        }
+                    }
+                }
+                if (pageId != null)
+                {
+                    var att = await Rpc("Target.attachToTarget",
+                        "{\"targetId\":\"" + pageId + "\",\"flatten\":true}");
+                    if (att != null)
+                    {
+                        using var doc = JsonDocument.Parse(att);
+                        if (doc.RootElement.TryGetProperty("result", out var res) &&
+                            res.TryGetProperty("sessionId", out var sid)) sessionId = sid.GetString();
+                    }
+                }
+            }
+            if (sessionId != null)
+            {
+                var reply = await Rpc("Network.getCookies", "{\"urls\":[\"https://suno.com\"]}", sessionId);
+                if (reply != null)
+                {
+                    var session = ExtractSession(reply);
+                    if (session != null) return session;
+                }
+            }
+            await Task.Delay(poll ?? TimeSpan.FromMilliseconds(800), ct);
+        }
+        return null;
+    }
+
+    private static string Str2(JsonElement o, string key) =>
+        o.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+
+    /** Parcours complet : lance le navigateur, attend la connexion, la récupère, referme tout. */
+    public static async Task<string?> GetSessionAsync(CancellationToken ct)
+    {
+        var browser = FindBrowser() ?? throw new SunoException(
+            "Aucun navigateur pris en charge (Chrome, Edge ou Chromium) n’est installé.");
+        var profile = Path.Combine(Path.GetTempPath(), $"suno-login-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(profile);
+        Process? child = null;
+        try
+        {
+            child = Process.Start(new ProcessStartInfo(browser, BuildArguments(profile))
+            { RedirectStandardError = true, UseShellExecute = false });
+            if (child == null) throw new SunoException("Le navigateur n’a pas pu démarrer.");
+            Uri? wsUri = null;
+            var stderrTask = Task.Run(async () =>
+            {
+                string? line;
+                while ((line = await child.StandardError.ReadLineAsync(CancellationToken.None)) != null)
+                {
+                    var parsed = ParseDevToolsLine(line);
+                    if (parsed != null) { wsUri = parsed; return; }
+                }
+            }, CancellationToken.None);
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+            {
+                while (wsUri == null && !timeout.IsCancellationRequested && !stderrTask.IsCompleted)
+                    await Task.Delay(100, CancellationToken.None);
+                await stderrTask;
+            }
+            if (wsUri == null) throw new SunoException("Le navigateur n’a pas répondu à la demande de connexion.");
+            return await WaitForSessionAsync(wsUri, ct);
+        }
+        finally
+        {
+            if (child != null)
+            {
+                try { if (!child.HasExited) child.Kill(entireProcessTree: true); } catch { }
+                child.Dispose();
+            }
+            try { Directory.Delete(profile, recursive: true); } catch { }
+        }
+    }
+}
