@@ -105,7 +105,8 @@ public partial class MainWindow : Window
         {
             var session = await BrowserLogin.WaitForSessionAsync(pending.WsUri, cts.Token);
             BrowserLogin.ClearPendingMarker();
-            // Le navigateur avait été lancé par l'instance fermée : on le referme ici.
+            // Le navigateur avait été lancé par l'instance fermée : on le referme proprement.
+            await BrowserLogin.CloseBrowserAsync(pending.WsUri);
             try { Process.GetProcessById(pending.Pid).Kill(entireProcessTree: true); } catch { }
             if (session != null) await ConnectAsync(session);
             else ShowAccountMessage("La connexion en attente n’a pas abouti. Relancez « Se connecter dans le navigateur ».");

@@ -221,6 +221,27 @@ public static class BrowserLogin
         catch { }
     }
 
+    /**
+     * Ferme proprement le navigateur via son protocole de pilotage : c'est
+     * Chrome qui se termine lui-même, sans que macOS y voie une « modification
+     * d'une autre app » (protection Gestion des apps qui bloquait le Kill).
+     */
+    public static async Task CloseBrowserAsync(Uri wsUri)
+    {
+        try
+        {
+            using var ws = new ClientWebSocket();
+            using var t = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await ws.ConnectAsync(wsUri, t.Token);
+            await ws.SendAsync(Encoding.UTF8.GetBytes("{\"id\":1,\"method\":\"Browser.close\"}"),
+                WebSocketMessageType.Text, true, t.Token);
+            // Le navigateur coupe la connexion en se fermant ; rien à attendre.
+            for (int i = 0; i < 20 && ws.State == WebSocketState.Open; i++)
+                await Task.Delay(100, CancellationToken.None);
+        }
+        catch { }
+    }
+
     /** Parcours complet : lance le navigateur, attend la connexion, la récupère, referme tout. */
     public static async Task<string?> GetSessionAsync(CancellationToken ct)
     {
@@ -229,12 +250,12 @@ public static class BrowserLogin
         var profile = Path.Combine(Path.GetTempPath(), $"suno-login-{Guid.NewGuid():N}");
         Directory.CreateDirectory(profile);
         Process? child = null;
+        Uri? wsUri = null;
         try
         {
             child = Process.Start(new ProcessStartInfo(browser, BuildArguments(profile))
             { RedirectStandardError = true, UseShellExecute = false });
             if (child == null) throw new SunoException("Le navigateur n’a pas pu démarrer.");
-            Uri? wsUri = null;
             var stderrTask = Task.Run(async () =>
             {
                 string? line;
@@ -267,6 +288,7 @@ public static class BrowserLogin
             ClearPendingMarker();
             if (child != null)
             {
+                if (wsUri != null) await CloseBrowserAsync(wsUri);
                 try { if (!child.HasExited) child.Kill(entireProcessTree: true); } catch { }
                 child.Dispose();
             }
