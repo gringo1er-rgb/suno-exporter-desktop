@@ -153,7 +153,7 @@ public static class BrowserLogin
                     if (session != null) return session;
                 }
             }
-            await Task.Delay(poll ?? TimeSpan.FromMilliseconds(800), ct);
+            await Task.Delay(poll ?? TimeSpan.FromMilliseconds(300), ct);
         }
         return null;
     }
@@ -191,7 +191,15 @@ public static class BrowserLogin
                 await stderrTask;
             }
             if (wsUri == null) throw new SunoException("Le navigateur n’a pas répondu à la demande de connexion.");
-            return await WaitForSessionAsync(wsUri, ct);
+            // Deux tentatives : si le premier flux WebSocket meurt (onglet fermé puis rouvert,
+            // micro-coupure), une reconnexion peut encore capter la session avant la fin.
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                var session = await WaitForSessionAsync(wsUri, ct);
+                if (session != null) return session;
+                if (ct.IsCancellationRequested || child.HasExited) break;
+            }
+            return null;
         }
         finally
         {

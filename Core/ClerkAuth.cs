@@ -93,8 +93,9 @@ public static class ClerkAuth
                     $"{ClerkBase}/v1/client/sessions/{Uri.EscapeDataString(claims.Sid)}/tokens");
                 req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + session);
                 req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                req.Headers.TryAddWithoutValidation("Origin", "https://suno.com");
                 req.Headers.Referrer = new Uri("https://suno.com/");
-                req.Headers.UserAgent.ParseAdd("Mozilla/5.0");
+                req.Headers.UserAgent.ParseAdd(SunoApi.Ua);
                 req.Content = new ByteArrayContent(Array.Empty<byte>());
                 using var resp = await Http.SendAsync(req, cancellationToken);
                 if (resp.IsSuccessStatusCode)
