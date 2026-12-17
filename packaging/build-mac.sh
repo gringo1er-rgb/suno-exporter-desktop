@@ -33,8 +33,8 @@ cat > "$app/Contents/Info.plist" <<'EOF'
   <key>CFBundleName</key><string>Suno Exporter</string>
   <key>CFBundleDisplayName</key><string>Suno Exporter</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.3.0</string>
-  <key>CFBundleVersion</key><string>6</string>
+  <key>CFBundleShortVersionString</key><string>1.3.1</string>
+  <key>CFBundleVersion</key><string>7</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
@@ -45,7 +45,7 @@ EOF
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --deep --strict "$app"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
-name="SunoExporter-1.3.0-macos-arm64.zip"
+name="SunoExporter-1.3.1-macos-arm64.zip"
 /usr/bin/ditto -c -k --keepParent "$app" "$stage/$name"
 mv -f "$stage/$name" "$out/$name"
 printf '%s\n' "$out/$name"

@@ -46,8 +46,9 @@ public static class BrowserLogin
 
     public static string BuildArguments(string profileDir) =>
         $"--remote-debugging-port=0 --user-data-dir=\"{profileDir}\" --no-first-run " +
-        "--no-default-browser-check --disable-features=DialMediaRouteProvider --new-window " +
-        $"--app={SignInUrl}";
+        "--no-default-browser-check --disable-blink-features=AutomationControlled " +
+        "--disable-features=DialMediaRouteProvider " +
+        SignInUrl;
 
     /** « DevTools listening on ws://127.0.0.1:PORT/devtools/browser/ID » → URI. */
     public static Uri? ParseDevToolsLine(string line)

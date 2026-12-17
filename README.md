@@ -30,8 +30,8 @@ Nécessite le SDK .NET 8, `dpkg-deb`, `nsis` (`sudo apt install nsis`) et `unzip
 dotnet publish -c Release -r linux-x64 --self-contained true -o publish/linux-x64
 dotnet publish -c Release -r win-x64   --self-contained true -o publish/win-x64
 
-bash packaging/build-deb.sh          # out/suno-exporter_1.3.0_1_amd64.deb
-FFMPEG_WIN_ZIP=/tmp/ffbin/ffmpeg-win.zip bash packaging/build-win.sh  # out/SunoExporter-1.3.0-win64-setup.exe
+bash packaging/build-deb.sh          # out/suno-exporter_1.3.1_1_amd64.deb
+FFMPEG_WIN_ZIP=/tmp/ffbin/ffmpeg-win.zip bash packaging/build-win.sh  # out/SunoExporter-1.3.1-win64-setup.exe
 ```
 
 Pour le Mac, publiez dans un dossier vide :
@@ -46,7 +46,7 @@ Assemblez et signez sur un Mac (transférez `publish/osx-arm64` si la compilatio
 ```bash
 FFMPEG_MAC_BIN=/chemin/vers/ffmpeg-arm64 bash packaging/build-mac.sh
 mkdir -p out/macos-smoke
-ditto -x -k out/SunoExporter-1.3.0-macos-arm64.zip out/macos-smoke
+ditto -x -k out/SunoExporter-1.3.1-macos-arm64.zip out/macos-smoke
 bash tests/smoke-macos.sh out/macos-smoke/SunoExporter.app
 ```
 
