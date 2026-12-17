@@ -286,6 +286,16 @@ class Tests
             {"result":{"cookies":[{"name":"__session","value":"clair","domain":".suno.com","secure":false}]}}
             """) is null, "cookie non sécurisé rejeté");
         Check(CdpRoundTripCase().GetAwaiter().GetResult(), "aller-retour WebSocket avec un faux serveur DevTools");
+        // Marqueur de reprise : écriture, lecture, et rejet si le navigateur est mort.
+        var markerUri = new Uri("ws://127.0.0.1:1/devtools/browser/marker");
+        BrowserLogin.WritePendingMarker(markerUri, Environment.ProcessId);
+        var marker = BrowserLogin.ReadPendingMarker();
+        Check(marker != null && marker.WsUri == markerUri && marker.Pid == Environment.ProcessId,
+            "marqueur de connexion en cours relu");
+        BrowserLogin.WritePendingMarker(markerUri, 999_999);
+        Check(BrowserLogin.ReadPendingMarker() is null, "marqueur périmé (pid mort) ignoré");
+        BrowserLogin.ClearPendingMarker();
+        Check(BrowserLogin.ReadPendingMarker() is null, "marqueur effacé après reprise");
         var chrome = Environment.GetEnvironmentVariable("CHROME_PATH");
         if (!string.IsNullOrEmpty(chrome))
             Check(RealBrowserCase(chrome).GetAwaiter().GetResult(), "bout en bout avec un vrai navigateur (cookie injecté via DevTools)");

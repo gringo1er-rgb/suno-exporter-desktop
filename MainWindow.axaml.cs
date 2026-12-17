@@ -40,6 +40,9 @@ public partial class MainWindow : Window
         clipList.ItemTemplate = new FuncDataTemplate<SunoApi.Clip>(
             (clip, _) => clip is null ? null : CreateClipRow(clip), supportsRecycling: false);
         Closed += (_, _) => { _clipLoad?.Cancel(); _browserLogin?.Cancel(); };
+        // La fenêtre ne peut pas se fermer pendant une connexion navigateur :
+        // sans l'app vivante, la capture de session serait perdue.
+        Closing += (_, e) => { if (_browserLogin != null) e.Cancel = true; };
         _job.OnUi = p => Dispatcher.UIThread.Post(() => RenderJob(p));
         var s = Settings.Current;
         folderBox.Text = s.ExportFolder;
@@ -86,6 +89,27 @@ public partial class MainWindow : Window
         UpdateFileControls();
         if (ClerkAuth.SessionCookie == null) tabs.SelectedIndex = 2;
         _ = LoadLibraryAsync();
+        _ = ResumePendingLoginAsync();
+    }
+
+    /** L'app avait été fermée pendant une connexion navigateur : on la reprend. */
+    private async Task ResumePendingLoginAsync()
+    {
+        var pending = BrowserLogin.ReadPendingMarker();
+        if (pending == null) return;
+        tabs.SelectedIndex = 2;
+        ShowAccountMessage("Reprise de la connexion en cours dans le navigateur…");
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        try
+        {
+            var session = await BrowserLogin.WaitForSessionAsync(pending.WsUri, cts.Token);
+            BrowserLogin.ClearPendingMarker();
+            // Le navigateur avait été lancé par l'instance fermée : on le referme ici.
+            try { Process.GetProcessById(pending.Pid).Kill(entireProcessTree: true); } catch { }
+            if (session != null) await ConnectAsync(session);
+            else ShowAccountMessage("La connexion en attente n’a pas abouti. Relancez « Se connecter dans le navigateur ».");
+        }
+        catch { BrowserLogin.ClearPendingMarker(); }
     }
 
     // ---------- Bibliothèque ----------

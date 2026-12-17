@@ -161,6 +161,45 @@ public static class BrowserLogin
     private static string Str2(JsonElement o, string key) =>
         o.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
 
+    /** Marqueur de connexion en cours : survit à l'app pour reprendre au relancement. */
+    public record PendingLogin(Uri WsUri, int Pid);
+    private static string PendingMarker => Path.Combine(
+        OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SunoExporter")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "suno-exporter"),
+        "pending-login.json");
+
+    public static void WritePendingMarker(Uri wsUri, int pid)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(PendingMarker)!);
+            File.WriteAllText(PendingMarker, JsonSerializer.Serialize(
+                new { ws = wsUri.ToString(), pid }));
+        }
+        catch { }
+    }
+
+    public static PendingLogin? ReadPendingMarker()
+    {
+        try
+        {
+            if (!File.Exists(PendingMarker)) return null;
+            using var doc = JsonDocument.Parse(File.ReadAllText(PendingMarker));
+            var ws = doc.RootElement.GetProperty("ws").GetString();
+            var pid = doc.RootElement.GetProperty("pid").GetInt32();
+            if (ws == null || !Uri.TryCreate(ws, UriKind.Absolute, out var uri)) return null;
+            try { Process.GetProcessById(pid); } catch { ClearPendingMarker(); return null; }
+            return new PendingLogin(uri, pid);
+        }
+        catch { return null; }
+    }
+
+    public static void ClearPendingMarker()
+    {
+        try { File.Delete(PendingMarker); } catch { }
+    }
+
     /** Parcours complet : lance le navigateur, attend la connexion, la récupère, referme tout. */
     public static async Task<string?> GetSessionAsync(CancellationToken ct)
     {
@@ -191,6 +230,7 @@ public static class BrowserLogin
                 await stderrTask;
             }
             if (wsUri == null) throw new SunoException("Le navigateur n’a pas répondu à la demande de connexion.");
+            WritePendingMarker(wsUri, child.Id);
             // Deux tentatives : si le premier flux WebSocket meurt (onglet fermé puis rouvert,
             // micro-coupure), une reconnexion peut encore capter la session avant la fin.
             for (int attempt = 0; attempt < 2; attempt++)
@@ -203,6 +243,7 @@ public static class BrowserLogin
         }
         finally
         {
+            ClearPendingMarker();
             if (child != null)
             {
                 try { if (!child.HasExited) child.Kill(entireProcessTree: true); } catch { }
