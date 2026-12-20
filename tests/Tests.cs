@@ -285,6 +285,8 @@ class Tests
         Check(BrowserLogin.ExtractSession("""
             {"result":{"cookies":[{"name":"__session","value":"clair","domain":".suno.com","secure":false}]}}
             """) is null, "cookie non sécurisé rejeté");
+        Check(BrowserLogin.ProfileDir().Replace('\\', '/').EndsWith("browser-profile")
+            && Path.IsPathRooted(BrowserLogin.ProfileDir()), "profil de connexion permanent et nommé");
         Check(CdpRoundTripCase().GetAwaiter().GetResult(), "aller-retour WebSocket avec un faux serveur DevTools");
         // Marqueur de reprise : écriture, lecture, et rejet si le navigateur est mort.
         var markerUri = new Uri("ws://127.0.0.1:1/devtools/browser/marker");

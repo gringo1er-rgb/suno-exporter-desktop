@@ -54,7 +54,7 @@
           <TextBlock Text="Connexion à Suno" FontSize="22" FontWeight="Bold"/>
           <TextBlock x:Name="sessionStatus" FontWeight="SemiBold"/>
           <Button x:Name="btnBrowserLogin" Classes="accent" FontWeight="Bold">Se connecter dans le navigateur</Button>
-          <TextBlock Text="Une fenêtre Chrome/Edge s’ouvre, isolée de tes navigations habituelles. Connecte-toi (Google, 2FA, clé ou biométrie) ; l’application récupère la session et referme la fenêtre toute seule." TextWrapping="Wrap" Opacity="0.85"/>
+          <TextBlock Text="Une fenêtre Chrome/Edge s’ouvre, isolée de tes navigations habituelles. Connecte-toi (Google, 2FA, clé ou biométrie) ; l’application récupère la session et referme la fenêtre toute seule. Ton compte Google reste mémorisé dans cette fenêtre dédiée : seule la première connexion demande toute la double authentification." TextWrapping="Wrap" Opacity="0.85"/>
           <Expander x:Name="sessionHelp" Header="Pas à pas manuel (si le navigateur ne se ferme pas)" HorizontalAlignment="Stretch">
             <TextBlock TextWrapping="Wrap"
               Text="Une fois connecté sur suno.com, ouvre l’inspecteur du navigateur. Dans Chrome ou Edge : Application → Cookies. Dans Firefox : Stockage → Cookies. Dans Safari : Développement → Afficher l’inspecteur web → Stockage → Cookies (active d’abord les fonctions de développement dans Safari → Réglages → Avancées). Sélectionne https://suno.com et copie la valeur de la ligne __session. Ne partage jamais cette valeur et ne saisis pas ton mot de passe ici."/>

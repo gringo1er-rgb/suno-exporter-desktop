@@ -211,7 +211,7 @@ public static class BrowserLogin
             string? line;
             while ((line = ps!.StandardOutput.ReadLine()) != null)
             {
-                if (!line.Contains("suno-login-") || !line.Contains("user-data-dir")) continue;
+                if (!line.Contains("browser-profile") || !line.Contains("user-data-dir")) continue;
                 var pidText = line.TrimStart().Split(' ', 2)[0];
                 if (!int.TryParse(pidText, out var pid) || pid == keepPid || pid == Environment.ProcessId) continue;
                 try { Process.GetProcessById(pid).Kill(entireProcessTree: true); } catch { }
@@ -242,12 +242,25 @@ public static class BrowserLogin
         catch { }
     }
 
+    /** Profil navigateur permanent de l'app : la connexion Google y survit
+     *  entre les sessions, seule la première connexion est longue. */
+    public static string ProfileDir()
+    {
+        var root = OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SunoExporter")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "suno-exporter");
+        return Path.Combine(root, "browser-profile");
+    }
+
     /** Parcours complet : lance le navigateur, attend la connexion, la récupère, referme tout. */
     public static async Task<string?> GetSessionAsync(CancellationToken ct)
     {
         var browser = FindBrowser() ?? throw new SunoException(
             "Aucun navigateur pris en charge (Chrome, Edge ou Chromium) n’est installé.");
-        var profile = Path.Combine(Path.GetTempPath(), $"suno-login-{Guid.NewGuid():N}");
+        // Ferme toute fenêtre de connexion résiduelle sur ce profil : une seconde
+        // instance ne ferait que se fondre à la première sans exposer de port.
+        CleanOrphanLoginWindows(-1);
+        var profile = ProfileDir();
         Directory.CreateDirectory(profile);
         Process? child = null;
         Uri? wsUri = null;
@@ -292,7 +305,7 @@ public static class BrowserLogin
                 try { if (!child.HasExited) child.Kill(entireProcessTree: true); } catch { }
                 child.Dispose();
             }
-            try { Directory.Delete(profile, recursive: true); } catch { }
+            // Le profil est conservé volontairement (mémoire de connexion Google).
         }
     }
 }
