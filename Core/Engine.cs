@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -111,6 +112,28 @@ public static class Id3
         return Frame(id, body.ToArray());
     }
 
+    private static byte[] SynchronizedLyricsFrame(IReadOnlyList<LyricCue> cues)
+    {
+        using var body = new MemoryStream();
+        body.WriteByte(0x01); // texte UTF-16 avec BOM
+        body.Write("und"u8); // langue non spécifiée
+        body.WriteByte(0x02); // horodatage absolu en millisecondes
+        body.WriteByte(0x01); // paroles
+        body.Write(Utf16Bytes(""));
+        body.WriteByte(0);
+        body.WriteByte(0);
+        Span<byte> timestamp = stackalloc byte[4];
+        foreach (var cue in cues.OrderBy(c => c.Milliseconds))
+        {
+            body.Write(Utf16Bytes("\n" + cue.Text.Replace('\0', ' ')));
+            body.WriteByte(0);
+            body.WriteByte(0);
+            BinaryPrimitives.WriteUInt32BigEndian(timestamp, cue.Milliseconds);
+            body.Write(timestamp);
+        }
+        return Frame("SYLT", body.ToArray());
+    }
+
     public static byte[] Build(SidecarMeta m, byte[]? cover, string coverMime)
     {
         var frames = new List<byte>();
@@ -128,6 +151,7 @@ public static class Id3
             body.AddRange(Utf16Bytes(m.Lyrics));
             Add(Frame("USLT", body.ToArray()));
         }
+        if (m.SynchronizedLyrics.Count > 0) Add(SynchronizedLyricsFrame(m.SynchronizedLyrics));
         if (cover != null && cover.Length > 0)
         {
             var body = new List<byte>();

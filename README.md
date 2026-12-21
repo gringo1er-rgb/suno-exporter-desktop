@@ -11,7 +11,8 @@ Portage Windows / macOS / Ubuntu de l'app Android [Suno Exporter](https://github
 - **Export M4A + TXT** : droits Mango (`POST /api/mango/rights`), KEK = SHA-256 du JWT (repli `glt`), enveloppes AES-GCM, média AES-CTR ; sidecar TXT complet (artiste, tags, modèle, durée, paroles, prompt, URL de pochette).
 - **Nom des fichiers au choix** : Titre - Artiste / Titre seul / Artiste - Titre.
 - **Dossier de destination au choix** (par défaut `~/Downloads/SunoExport`).
-- **Conversion MP3** : ffmpeg (libmp3lame VBR q2, trame Xing), ID3v2.3 complet (TIT2, TPE1, TALB, TCON, TYER, USLT, APIC pochette frontale), pochette téléchargée (sidecar ou fiche clip si absente).
+- **Conversion MP3** : ffmpeg (libmp3lame VBR q2, trame Xing), ID3v2.3 (titre, artiste, album, genre, année, paroles et pochette).
+- **Paroles synchronisées** : le TXT contient `lyrics:` et, si des repères sont fournis, `lyrics_timed:` au format `[mm:ss.mmm]texte`. Le MP3 contient le texte (`USLT`) et les repères en millisecondes (`SYLT`, affichage selon le lecteur). Les repères proviennent des métadonnées déjà disponibles ou d’un `.lrc` du même nom placé dans le dossier avant export ou conversion. Sans source horodatée, aucun repère n’est inventé. Décochez la suppression des sources après conversion pour garder aussi le TXT.
 - **Nettoyage automatique** : les `.m4a`/`.txt` sont supprimés quand le MP3 est créé sans erreur (case décochable dans Compte).
 - **Alerte de fin** : notification système + boîte de dialogue résumant erreurs éventuelles.
 - **Clic sur un MP3** : ouvre son dossier dans l'explorateur du système.
@@ -30,8 +31,8 @@ Nécessite le SDK .NET 8, `dpkg-deb`, `nsis` (`sudo apt install nsis`) et `unzip
 dotnet publish -c Release -r linux-x64 --self-contained true -o publish/linux-x64
 dotnet publish -c Release -r win-x64   --self-contained true -o publish/win-x64
 
-bash packaging/build-deb.sh          # out/suno-exporter_1.3.6_1_amd64.deb
-FFMPEG_WIN_ZIP=/tmp/ffbin/ffmpeg-win.zip bash packaging/build-win.sh  # out/SunoExporter-1.3.6-win64-setup.exe
+bash packaging/build-deb.sh          # out/suno-exporter_1.3.7_1_amd64.deb
+FFMPEG_WIN_ZIP=/tmp/ffbin/ffmpeg-win.zip bash packaging/build-win.sh  # out/SunoExporter-1.3.7-win64-setup.exe
 ```
 
 Pour le Mac, publiez dans un dossier vide :
@@ -46,7 +47,7 @@ Assemblez et signez sur un Mac (transférez `publish/osx-arm64` si la compilatio
 ```bash
 FFMPEG_MAC_BIN=/chemin/vers/ffmpeg-arm64 bash packaging/build-mac.sh
 mkdir -p out/macos-smoke
-ditto -x -k out/SunoExporter-1.3.6-macos-arm64.zip out/macos-smoke
+ditto -x -k out/SunoExporter-1.3.7-macos-arm64.zip out/macos-smoke
 bash tests/smoke-macos.sh out/macos-smoke/SunoExporter.app
 ```
 

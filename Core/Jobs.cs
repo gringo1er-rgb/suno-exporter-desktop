@@ -47,6 +47,7 @@ public static class Jobs
 
         var meta = SidecarMeta.FromClip(fresh);
         var baseName = Sanitize(FileNameFor(meta, settings.NamePattern));
+        SidecarMeta.ImportLrc(meta, Path.Combine(settings.ExportFolder, baseName + ".lrc"));
         Directory.CreateDirectory(settings.ExportFolder);
         File.WriteAllBytes(Path.Combine(settings.ExportFolder, baseName + ".m4a"), plain);
         File.WriteAllText(Path.Combine(settings.ExportFolder, baseName + ".txt"), SidecarMeta.Build(meta), new UTF8Encoding(false));
@@ -90,6 +91,12 @@ public static class Jobs
                 var txtPath = baseNoExt + ".txt";
                 var meta = File.Exists(txtPath) ? SidecarMeta.Parse(File.ReadAllText(txtPath)) : new SidecarMeta();
                 if (string.IsNullOrWhiteSpace(meta.Title)) meta.Title = Path.GetFileNameWithoutExtension(path);
+                var lrcPath = baseNoExt + ".lrc";
+                if (meta.SynchronizedLyrics.Count == 0 && File.Exists(lrcPath))
+                {
+                    SidecarMeta.ImportLrc(meta, lrcPath);
+                    await File.WriteAllTextAsync(txtPath, SidecarMeta.Build(meta), new UTF8Encoding(false));
+                }
 
                 // Pochette : URL du sidecar, sinon fiche clip (sidecars anciens).
                 var imgUrl = meta.ImageUrl;

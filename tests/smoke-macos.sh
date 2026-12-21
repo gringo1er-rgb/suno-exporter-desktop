@@ -7,7 +7,9 @@ exe="$app/Contents/MacOS/SunoExporter"
 # Launch via LaunchServices, the same route as double-clicking in Finder.
 /usr/bin/open -n -g -a "$app"
 find_pid() {
-  /bin/ps -axo pid=,command= | /usr/bin/awk -v path="$exe" 'index($0, path) && substr($0, index($0, $2)) == path { print $1; exit }'
+  local all
+  all=$(/bin/ps -axo pid=,command= | /usr/bin/awk -v path="$exe" 'index($0, path) && substr($0, index($0, $2)) == path { print $1 }')
+  printf '%s\n' "${all%%$'\n'*}"
 }
 pid=''
 for ((i = 0; i < 10; i++)); do

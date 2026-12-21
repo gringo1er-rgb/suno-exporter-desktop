@@ -10,7 +10,10 @@ public class SunoApi
 {
     public record Workspace(string Id, string Name, int ClipCount);
     public record Clip(string Id, string Title, string Artist, string Tags, string Model, double Duration,
-                       string CreatedAt, string Prompt, string Lyrics, string ImageUrl, string WorkspaceId);
+                       string CreatedAt, string Prompt, string Lyrics, string ImageUrl, string WorkspaceId)
+    {
+        public IReadOnlyList<LyricCue> SynchronizedLyrics { get; init; } = Array.Empty<LyricCue>();
+    }
 
     private const string ApiBase = "https://studio-api-prod.suno.com";
     internal const string Ua =
@@ -233,8 +236,13 @@ public class SunoApi
                 _ => ""
             };
         var lyrics = Str(raw, "lyrics");
-        if (string.IsNullOrWhiteSpace(lyrics) && raw.TryGetProperty("lyrics", out var lo) && lo.ValueKind == JsonValueKind.Object)
+        if (raw.TryGetProperty("lyrics", out var lo) && lo.ValueKind == JsonValueKind.Object)
             lyrics = Str(lo, "lyrics");
+        raw.TryGetProperty("metadata", out var metadata);
+        lyrics = lyrics.IfEmpty(Str(metadata, "lyrics"));
+        var timed = LyricTiming.FromMetadata(raw);
+        if (timed.Length == 0) timed = LyricTiming.FromMetadata(metadata);
+        if (timed.Length == 0 && lo.ValueKind == JsonValueKind.Object) timed = LyricTiming.FromMetadata(lo);
         var createdAt = Str(raw, "created_at");
         return new Clip(
             id,
@@ -247,6 +255,9 @@ public class SunoApi
             Str(raw, "prompt").IfEmpty(Str(raw, "gpt_description_prompt")),
             lyrics,
             Str(raw, "image_large_url").IfEmpty(Str(raw, "image_url")),
-            raw.TryGetProperty("project", out var proj) && proj.ValueKind == JsonValueKind.Object ? Str(proj, "id") : Str(raw, "project_id"));
+            raw.TryGetProperty("project", out var proj) && proj.ValueKind == JsonValueKind.Object ? Str(proj, "id") : Str(raw, "project_id"))
+        {
+            SynchronizedLyrics = timed,
+        };
     }
 }
