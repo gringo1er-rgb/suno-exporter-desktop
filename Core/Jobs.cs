@@ -33,6 +33,32 @@ public static class Jobs
         _ => $"{m.Title} - {m.Artist}",
     };
 
+    /** Paroles manquantes ou non horodatées : aligned_lyrics/v3, sinon page publique. */
+    public static async Task ApplyLyricsAsync(SunoApi api, SidecarMeta meta)
+    {
+        if (string.IsNullOrWhiteSpace(meta.ClipId)) return;
+        if (meta.SynchronizedLyrics.Count == 0)
+        {
+            try
+            {
+                var cues = LyricTiming.FromAlignedResponse(await api.AlignedLyricsAsync(meta.ClipId));
+                if (cues.Length > 0)
+                {
+                    meta.SynchronizedLyrics = cues;
+                    if (string.IsNullOrWhiteSpace(meta.Lyrics))
+                        meta.Lyrics = string.Join("\n", cues.Select(c => c.Text));
+                    return;
+                }
+            }
+            catch { }
+        }
+        if (string.IsNullOrWhiteSpace(meta.Lyrics))
+        {
+            var publicText = await api.PublicLyricsAsync(meta.ClipId);
+            if (!string.IsNullOrWhiteSpace(publicText)) meta.Lyrics = publicText.Trim();
+        }
+    }
+
     /** Export M4A + TXT d'un clip (décryptage Mango). */
     public static async Task ExportClipAsync(SunoApi api, SunoApi.Clip clip, JobProgress job)
     {
@@ -46,6 +72,7 @@ public static class Jobs
         var plain = MangoCrypto.DecryptMedia(rights, fresh.Id, media, jwt);
 
         var meta = SidecarMeta.FromClip(fresh);
+        await ApplyLyricsAsync(api, meta);
         var baseName = Sanitize(FileNameFor(meta, settings.NamePattern));
         SidecarMeta.ImportLrc(meta, Path.Combine(settings.ExportFolder, baseName + ".lrc"));
         Directory.CreateDirectory(settings.ExportFolder);
@@ -96,6 +123,13 @@ public static class Jobs
                 {
                     SidecarMeta.ImportLrc(meta, lrcPath);
                     await File.WriteAllTextAsync(txtPath, SidecarMeta.Build(meta), new UTF8Encoding(false));
+                }
+                else if (meta.ClipId.Length > 0 &&
+                         (string.IsNullOrWhiteSpace(meta.Lyrics) || meta.SynchronizedLyrics.Count == 0))
+                {
+                    await ApplyLyricsAsync(api, meta);
+                    if (File.Exists(txtPath) || meta.Lyrics.Length > 0)
+                        await File.WriteAllTextAsync(txtPath, SidecarMeta.Build(meta), new UTF8Encoding(false));
                 }
 
                 // Pochette : URL du sidecar, sinon fiche clip (sidecars anciens).

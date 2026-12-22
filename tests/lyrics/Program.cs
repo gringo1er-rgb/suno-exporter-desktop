@@ -51,3 +51,24 @@ var old = SidecarMeta.Parse("title: Ancien\r\nlyrics:\r\n[Couplet]\r\nToujours l
 var oldTag = Id3.Build(old, null, "");
 Check(old.Lyrics == "[Couplet]\nToujours là" && oldTag.AsSpan().IndexOf("USLT"u8) >= 0
     && oldTag.AsSpan().IndexOf("SYLT"u8) < 0, "ancien TXT : paroles simples, aucun faux horodatage");
+
+// Réponse aligned_lyrics/v3 (alias multiples observés côté Android).
+using var v3 = JsonDocument.Parse("""
+    {"data":{"aligned_lyrics":[
+      {"line":"[00:01.20]Premier mot","end_ms":1900},
+      {"text":"Deuxième","start_ms":2000},
+      {"word":"Tiers","time":"3.5"},
+      {"text":"sans temps"},
+      {"text":"[Refrain]","start_s":9}]}}
+    """);
+var v3cues = LyricTiming.FromAlignedResponse(v3.RootElement);
+Check(v3cues.Select(c => $"{c.Milliseconds}:{c.Text}").SequenceEqual(new[] { "1200:Premier mot", "2000:Deuxième", "3500:Tiers" }),
+    "aligned_lyrics/v3 : alias de temps et de texte, sections et sans-repère filtrés");
+
+// Répli page publique : texte visible simple, puis forme flight repliée.
+Check(PublicLyrics.Extract("<div><h3>Lyrics</h3></div><p>Verse one<br>Second line</p>")
+    == "Verse one\nSecond line", "page publique : texte visible");
+var flight = "<div><h3>Lyrics</h3></div><p>Intro line<template shadowrootmode=\"open\">x</template></p>" +
+    "<script>self.__next_f.push([1,\"7:T16,Intro line\\nHidden tail\"])</script>";
+Check(PublicLyrics.Extract(flight) == "Intro line\nHidden tail", "page publique : expansion des données flight");
+Check(PublicLyrics.Extract("<html>rien</html>") is null, "page publique sans paroles → null");

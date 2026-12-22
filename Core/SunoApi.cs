@@ -153,6 +153,30 @@ public class SunoApi
         catch { return null; }
     }
 
+    public async Task<JsonElement> AlignedLyricsAsync(string clipId)
+    {
+        var data = await Request($"/api/gen/{clipId}/aligned_lyrics/v3");
+        return data;
+    }
+
+    /** Repli : paroles de la page publique suno.com/song/{id} (jamais d'horodatage). */
+    public async Task<string?> PublicLyricsAsync(string clipId, CancellationToken ct = default)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://suno.com/song/{clipId}");
+            req.Headers.Add("User-Agent", Ua);
+            req.Headers.AcceptLanguage.ParseAdd("en-US,en;q=0.9");
+            using var resp = await Http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            if (resp.Content.Headers.ContentLength > 2L * 1024 * 1024) return null;
+            var html = await resp.Content.ReadAsStringAsync(ct);
+            if (html.Length > 2 * 1024 * 1024) return null;
+            return PublicLyrics.Extract(html);
+        }
+        catch { return null; }
+    }
+
     public async Task<JsonElement> MangoRightsAsync(string clipId)
     {
         var body = $"{{\"content_params\":{{\"content_id\":\"{clipId}\",\"content_type\":\"clip\"}}}}";
