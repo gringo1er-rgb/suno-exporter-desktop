@@ -5,7 +5,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(dirname "$here")"
 pub="${PUBLISH_DIR:-$root/publish/linux-riscv64}"
-ver="${VER:-2.0.0}"
+ver="${VER:-2.0.1}"
 rev="${REV:-1}"
 [[ -f "$pub/SunoExporter.dll" ]] || { echo "Publication manquante : $pub/SunoExporter.dll" >&2; exit 1; }
 [[ -f "$pub/runtimes/linux-riscv64/native/libSkiaSharp.so" ]] || { echo "libSkiaSharp.so (linux-riscv64) introuvable." >&2; exit 1; }

@@ -25,6 +25,8 @@ public static class BrowserLogin
             {
                 @"C:\Program Files\Google\Chrome\Application\chrome.exe",
                 @"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    @"Google\Chrome\Application\chrome.exe"),
                 @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
                 @"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
             };
@@ -46,9 +48,19 @@ public static class BrowserLogin
 
     public static string BuildArguments(string profileDir) =>
         $"--remote-debugging-port=0 --user-data-dir=\"{profileDir}\" --no-first-run " +
-        "--no-default-browser-check --disable-blink-features=AutomationControlled " +
-        "--disable-features=DialMediaRouteProvider " +
+        "--no-default-browser-check --disable-features=DialMediaRouteProvider " +
         SignInUrl;
+
+    /** Lit <profileDir>/DevToolsActivePort (port en ligne 1, chemin WebSocket en ligne 2). */
+    public static Uri? ParseDevToolsActivePort(string content)
+    {
+        var lines = content.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length < 2) return null;
+        if (!int.TryParse(lines[0].Trim(), out var port) || port <= 0 || port > 65535) return null;
+        var path = lines[1].Trim();
+        if (!path.StartsWith('/')) return null;
+        return Uri.TryCreate($"ws://127.0.0.1:{port}{path}", UriKind.Absolute, out var uri) ? uri : null;
+    }
 
     /** « DevTools listening on ws://127.0.0.1:PORT/devtools/browser/ID » → URI. */
     public static Uri? ParseDevToolsLine(string line)
@@ -262,6 +274,18 @@ public static class BrowserLogin
         CleanOrphanLoginWindows(-1);
         var profile = ProfileDir();
         Directory.CreateDirectory(profile);
+        var activePortFile = Path.Combine(profile, "DevToolsActivePort");
+        // Ferme aussi une éventuelle instance orpheline sous Windows via son DevToolsActivePort.
+        if (File.Exists(activePortFile))
+        {
+            try
+            {
+                var stale = ParseDevToolsActivePort(File.ReadAllText(activePortFile));
+                if (stale != null) await CloseBrowserAsync(stale);
+            }
+            catch { }
+            try { File.Delete(activePortFile); } catch { }
+        }
         Process? child = null;
         Uri? wsUri = null;
         try
@@ -271,18 +295,33 @@ public static class BrowserLogin
             if (child == null) throw new SunoException("Le navigateur n’a pas pu démarrer.");
             var stderrTask = Task.Run(async () =>
             {
-                string? line;
-                while ((line = await child.StandardError.ReadLineAsync(CancellationToken.None)) != null)
+                try
                 {
-                    var parsed = ParseDevToolsLine(line);
-                    if (parsed != null) { wsUri = parsed; return; }
+                    string? line;
+                    while ((line = await child.StandardError.ReadLineAsync(CancellationToken.None)) != null)
+                    {
+                        var parsed = ParseDevToolsLine(line);
+                        if (parsed != null) { wsUri = parsed; return; }
+                    }
                 }
+                catch { }
             }, CancellationToken.None);
             using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
             {
-                while (wsUri == null && !timeout.IsCancellationRequested && !stderrTask.IsCompleted)
+                while (wsUri == null && !timeout.IsCancellationRequested)
+                {
+                    if (File.Exists(activePortFile))
+                    {
+                        try
+                        {
+                            var fromFile = ParseDevToolsActivePort(File.ReadAllText(activePortFile));
+                            if (fromFile != null) { wsUri = fromFile; break; }
+                        }
+                        catch { }
+                    }
+                    if (child.HasExited && stderrTask.IsCompleted) break;
                     await Task.Delay(100, CancellationToken.None);
-                await stderrTask;
+                }
             }
             if (wsUri == null) throw new SunoException("Le navigateur n’a pas répondu à la demande de connexion.");
             WritePendingMarker(wsUri, child.Id);

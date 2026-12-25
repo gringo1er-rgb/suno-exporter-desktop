@@ -11,7 +11,7 @@ case "$arch" in
   *) echo "Architecture non gérée : $arch" >&2; exit 1 ;;
 esac
 pub="${PUBLISH_DIR:-$root/publish/$rid}"
-ver="${VER:-2.0.0}"
+ver="${VER:-2.0.1}"
 rev="${REV:-1}"
 [[ -f "$pub/SunoExporter" ]] || { echo "Publication manquante : $pub/SunoExporter" >&2; exit 1; }
 stage=$(mktemp -d)

@@ -264,7 +264,7 @@
 
                 <Border Background="{DynamicResource BgCardElevated}" CornerRadius="10" Padding="12,8">
                   <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondary}"
-                             Text="Suno Exporter 2.0.0 — Conversion MP3 via ffmpeg (libmp3lame VBR q2, trame Xing, tags ID3v2.3 avec pochette et paroles synchronisées USLT/SYLT)."/>
+                             Text="Suno Exporter 2.0.1 — Conversion MP3 via ffmpeg (libmp3lame VBR q2, trame Xing, tags ID3v2.3 avec pochette et paroles synchronisées USLT/SYLT)."/>
                 </Border>
               </StackPanel>
             </Border>
