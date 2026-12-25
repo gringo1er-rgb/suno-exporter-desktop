@@ -1,19 +1,21 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
-using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
-using Avalonia.VisualTree;
 
 namespace SunoExporter;
 
 public partial class MainWindow : Window
 {
+    private enum FileFilter { All, Sources, Mp3, Lyrics }
+
     private readonly SunoApi _api = new();
     private List<SunoApi.Workspace> _workspaces = new();
     private readonly Dictionary<string, List<SunoApi.Clip>> _clipsByWs = new();
@@ -23,33 +25,68 @@ public partial class MainWindow : Window
     private bool _rebuildingWorkspaces;
     private readonly HashSet<string> _selectedClips = new();
     private readonly HashSet<string> _selectedFiles = new();
-    private List<string> _convertibleFiles = new(); // chemins m4a
+    private List<string> _convertibleFiles = new();
+    private List<ExportFiles.Entry> _allFileEntries = new();
+    private FileFilter _fileFilter = FileFilter.All;
     private JobProgress _job = new();
+    private CancellationTokenSource? _jobCts;
     private string _previewingClipId = "";
+    private bool _previewLoading;
     private bool _jobWasRunning;
     private bool _checkingSession;
     private CancellationTokenSource? _browserLogin;
     private bool _sessionVerified;
     private bool _sessionRejected;
+    private bool _initializingSettings = true;
 
     public MainWindow()
     {
         InitializeComponent();
+
+        // macOS traffic-light clearance + draggable titlebar header.
+        if (OperatingSystem.IsMacOS())
+        {
+            headerBrand.Margin = new Thickness(68, 0, 0, 0);
+        }
+        headerBar.PointerPressed += (_, e) =>
+        {
+            if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && e.Source is Border or Grid or StackPanel or TextBlock)
+                BeginMoveDrag(e);
+        };
+
         clipList.ItemsSource = _visibleClips;
         // Avalonia can call the presenter with null when it clears a virtualized row.
         clipList.ItemTemplate = new FuncDataTemplate<SunoApi.Clip>(
             (clip, _) => clip is null ? null : CreateClipRow(clip), supportsRecycling: false);
-        Closed += (_, _) => { _clipLoad?.Cancel(); _browserLogin?.Cancel(); };
-        // La fenêtre ne peut pas se fermer pendant une connexion navigateur :
-        // sans l'app vivante, la capture de session serait perdue.
+
+        AudioPreview.StateChanged += OnAudioPreviewStateChanged;
+        Closed += (_, _) =>
+        {
+            AudioPreview.StateChanged -= OnAudioPreviewStateChanged;
+            AudioPreview.Stop();
+            _clipLoad?.Cancel();
+            _browserLogin?.Cancel();
+            _jobCts?.Cancel();
+        };
         Closing += (_, e) => { if (_browserLogin != null) e.Cancel = true; };
+
         _job.OnUi = p => Dispatcher.UIThread.Post(() => RenderJob(p));
+
         var s = Settings.Current;
         folderBox.Text = s.ExportFolder;
         patternBox.SelectedIndex = s.NamePattern switch { "title" => 1, "artist_title" => 2, _ => 0 };
         deleteSourcesCheck.IsChecked = s.DeleteSourcesAfterConvert;
+        themeBox.SelectedIndex = s.Theme switch { "light" => 1, "system" => 2, _ => 0 };
+        _initializingSettings = false;
+        UpdatePatternPreview();
+        UpdateThemeUi();
 
         btnAccount.Click += (_, _) => tabs.SelectedIndex = 2;
+        btnHeaderStatus.Click += (_, _) => tabs.SelectedIndex = 2;
+        btnQuickTheme.Click += (_, _) => ToggleQuickTheme();
+        btnMiniStop.Click += (_, _) => StopPreview();
+        btnCancelJob.Click += (_, _) => _jobCts?.Cancel();
+
         btnBrowserLogin.Click += async (_, _) => await OpenBrowserLoginAsync();
         if (BrowserLogin.FindBrowser() == null)
         {
@@ -59,7 +96,7 @@ public partial class MainWindow : Window
         btnPasteCookie.Click += async (_, _) => await PasteSessionAsync();
         cookieBox.KeyDown += async (_, e) =>
         {
-            if (e.Key != Avalonia.Input.Key.Enter) return;
+            if (e.Key != Key.Enter) return;
             e.Handled = true;
             await ConnectAsync();
         };
@@ -74,22 +111,120 @@ public partial class MainWindow : Window
         searchBox.TextChanged += (_, _) => RenderClips();
         btnAllLib.Click += (_, _) => ToggleAllClips();
         btnExport.Click += async (_, _) => await StartExportAsync();
+
         btnAllFiles.Click += (_, _) => ToggleAllFiles();
         btnRefreshFiles.Click += (_, _) => UpdateFileControls();
         btnFilesFolder.Click += async (_, _) => await BrowseFolderAsync();
+        btnOpenExportDir.Click += (_, _) => OpenDirectory(Settings.Current.ExportFolder);
         btnConvert.Click += async (_, _) => await StartConvertAsync();
+        btnFilterAll.Click += (_, _) => SetFileFilter(FileFilter.All);
+        btnFilterSources.Click += (_, _) => SetFileFilter(FileFilter.Sources);
+        btnFilterMp3.Click += (_, _) => SetFileFilter(FileFilter.Mp3);
+        btnFilterLyrics.Click += (_, _) => SetFileFilter(FileFilter.Lyrics);
+
         btnSaveCookie.Click += async (_, _) => await ConnectAsync();
         btnLogout.Click += (_, _) => Logout();
         btnBrowse.Click += async (_, _) => await BrowseFolderAsync();
         folderBox.LostFocus += (_, _) => SaveSettings();
-        patternBox.SelectionChanged += (_, _) => SaveSettings();
+        patternBox.SelectionChanged += (_, _) => { UpdatePatternPreview(); SaveSettings(); };
         deleteSourcesCheck.IsCheckedChanged += (_, _) => SaveSettings();
+        themeBox.SelectionChanged += (_, _) => OnThemeSelectionChanged();
 
         RefreshSessionStatus();
         UpdateFileControls();
         if (ClerkAuth.SessionCookie == null) tabs.SelectedIndex = 2;
         _ = LoadLibraryAsync();
         _ = ResumePendingLoginAsync();
+    }
+
+    private void OnAudioPreviewStateChanged()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!AudioPreview.IsPlaying && !_previewLoading)
+                _previewingClipId = "";
+            UpdateMiniPlayer();
+            if (tabs.SelectedIndex == 0) RenderClips();
+            else if (tabs.SelectedIndex == 1) RenderFilteredFiles();
+        });
+    }
+
+    private void UpdateMiniPlayer()
+    {
+        var active = _previewLoading || AudioPreview.IsPlaying;
+        miniPlayerBar.IsVisible = active;
+        if (!active)
+        {
+            miniPlayerArt.Source = null;
+            return;
+        }
+        if (_previewLoading && !AudioPreview.IsPlaying)
+        {
+            miniPlayerTitle.Text = "Préparation de l'aperçu…";
+            miniPlayerSub.Text = "Déchiffrement et décodage audio";
+            miniPlayerArt.Source = null;
+            return;
+        }
+        miniPlayerTitle.Text = string.IsNullOrWhiteSpace(AudioPreview.CurrentTitle) ? "Aperçu audio" : AudioPreview.CurrentTitle;
+        miniPlayerSub.Text = string.IsNullOrWhiteSpace(AudioPreview.CurrentSubtitle)
+            ? "Lecture en cours"
+            : $"{AudioPreview.CurrentSubtitle} · Lecture en cours";
+        var url = AudioPreview.CurrentImageUrl;
+        if (!string.IsNullOrWhiteSpace(url))
+        {
+            _ = LoadImageIntoAsync(miniPlayerArt, url, 96);
+        }
+        else
+        {
+            miniPlayerArt.Source = null;
+        }
+    }
+
+    private void StopPreview()
+    {
+        _previewLoading = false;
+        _previewingClipId = "";
+        AudioPreview.Stop();
+        UpdateMiniPlayer();
+        RenderClips();
+        RenderFilteredFiles();
+    }
+
+    private void ToggleQuickTheme()
+    {
+        var next = Settings.Current.Theme == "light" ? "dark" : "light";
+        Settings.Current.Theme = next;
+        Settings.Current.Save();
+        App.ApplyTheme(next);
+        _initializingSettings = true;
+        themeBox.SelectedIndex = next == "light" ? 1 : 0;
+        _initializingSettings = false;
+        UpdateThemeUi();
+    }
+
+    private void OnThemeSelectionChanged()
+    {
+        if (_initializingSettings) return;
+        var mode = themeBox.SelectedIndex switch { 1 => "light", 2 => "system", _ => "dark" };
+        Settings.Current.Theme = mode;
+        Settings.Current.Save();
+        App.ApplyTheme(mode);
+        UpdateThemeUi();
+    }
+
+    private void UpdateThemeUi()
+    {
+        themeIcon.Text = Settings.Current.Theme == "light" ? "☾" : "☀";
+    }
+
+    private void UpdatePatternPreview()
+    {
+        patternPreview.Text = patternBox.SelectedIndex switch
+        {
+            1 => "Aperçu : Midnight Echo.mp3",
+            2 => "Aperçu : MonArtiste - Midnight Echo.mp3",
+            _ => "Aperçu : Midnight Echo - MonArtiste.mp3",
+        };
     }
 
     /** L'app avait été fermée pendant une connexion navigateur : on la reprend. */
@@ -105,7 +240,6 @@ public partial class MainWindow : Window
         {
             var session = await BrowserLogin.WaitForSessionAsync(pending.WsUri, cts.Token);
             BrowserLogin.ClearPendingMarker();
-            // Le navigateur avait été lancé par l'instance fermée : on le referme proprement.
             await BrowserLogin.CloseBrowserAsync(pending.WsUri);
             try { Process.GetProcessById(pending.Pid).Kill(entireProcessTree: true); } catch { }
             if (session != null) await ConnectAsync(session);
@@ -122,10 +256,10 @@ public partial class MainWindow : Window
         if (session == null || ClerkAuth.DecodeJwt(session) is { Exp: > 0 } claims
             && claims.Exp <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
         {
-            libStatus.Text = "Connexion requise";
+            libStatus.Text = "Connexion requise — ouvre l'onglet Compte pour te connecter";
             return;
         }
-        libStatus.Text = "Chargement…";
+        libStatus.Text = "Chargement des espaces…";
         try
         {
             var workspaces = await _api.WorkspacesAsync();
@@ -208,7 +342,8 @@ public partial class MainWindow : Window
     private static bool Matches(SunoApi.Clip clip, string query) => query.Length == 0 ||
         clip.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
         clip.Artist.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-        clip.Tags.Contains(query, StringComparison.OrdinalIgnoreCase);
+        clip.Tags.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        clip.Model.Contains(query, StringComparison.OrdinalIgnoreCase);
 
     private void RenderClips()
     {
@@ -223,48 +358,286 @@ public partial class MainWindow : Window
 
     private Control CreateClipRow(SunoApi.Clip clip)
     {
-        var row = new Grid { ColumnDefinitions = new("Auto,*,Auto,Auto"), Margin = new(2, 4) };
-        var check = new CheckBox { IsChecked = _selectedClips.Contains(clip.Id), VerticalAlignment = VerticalAlignment.Center };
+        var row = new Grid
+        {
+            ColumnDefinitions = new("Auto,Auto,*,Auto,Auto,Auto"),
+            Margin = new Thickness(12, 8),
+        };
+
+        var check = new CheckBox
+        {
+            IsChecked = _selectedClips.Contains(clip.Id),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
         check.IsCheckedChanged += (_, _) =>
         {
             if (check.IsChecked == true) _selectedClips.Add(clip.Id); else _selectedClips.Remove(clip.Id);
             UpdateExportButton();
         };
-        var texts = new StackPanel { Orientation = Orientation.Vertical, Margin = new(8, 0) };
-        texts.Children.Add(new TextBlock { Text = clip.Title, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-        var sub = $"{clip.Artist}" + (clip.Tags.Length > 0 ? $" · {clip.Tags}" : "") + (clip.Model.Length > 0 ? $" · {clip.Model}" : "");
-        texts.Children.Add(new TextBlock { Text = sub, FontSize = 11, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis });
-        var play = new Button { Content = PlayGlyph(clip.Id), Width = 36, Height = 36, VerticalAlignment = VerticalAlignment.Center };
-        ToolTip.SetTip(play, "Écouter un aperçu");
+
+        // Cover art thumbnail
+        var artImg = new Image { Stretch = Stretch.UniformToFill };
+        var artBox = new Border
+        {
+            Width = 46,
+            Height = 46,
+            CornerRadius = new CornerRadius(10),
+            ClipToBounds = true,
+            Margin = new Thickness(0, 0, 12, 0),
+            Background = TryGetBrush("StudioGradient") ?? new SolidColorBrush(Color.Parse("#6D28D9")),
+            Child = new Grid
+            {
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "♪",
+                        FontSize = 19,
+                        FontWeight = FontWeight.Bold,
+                        Foreground = Brushes.White,
+                        Opacity = 0.85,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    },
+                    artImg,
+                },
+            },
+        };
+        if (!string.IsNullOrWhiteSpace(clip.ImageUrl))
+            _ = LoadImageIntoAsync(artImg, clip.ImageUrl, 96);
+
+        // Title + metadata
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = clip.Title,
+            FontWeight = FontWeight.SemiBold,
+            FontSize = 14,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        if (!string.IsNullOrWhiteSpace(clip.Model))
+        {
+            titleRow.Children.Add(new Border
+            {
+                Background = TryGetBrush("AccentSoftBrush") ?? Brushes.Transparent,
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(6, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = clip.Model,
+                    FontSize = 10,
+                    FontWeight = FontWeight.SemiBold,
+                    Foreground = TryGetBrush("AccentTextBrush") ?? Brushes.White,
+                },
+            });
+        }
+
+        var sub = clip.Artist + (clip.Tags.Length > 0 ? $" · {clip.Tags}" : "");
+        var texts = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            Spacing = 3,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0),
+        };
+        texts.Children.Add(titleRow);
+        texts.Children.Add(new TextBlock
+        {
+            Text = sub,
+            FontSize = 12,
+            Opacity = 0.72,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+
+        var isPlaying = _previewingClipId == clip.Id && (AudioPreview.IsPlaying || _previewLoading);
+        var play = new Button
+        {
+            Content = isPlaying ? "■" : "▶",
+            Width = 34,
+            Height = 34,
+            Margin = new Thickness(0, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        play.Classes.Add(isPlaying ? "accent" : "icon-btn");
+        ToolTip.SetTip(play, isPlaying ? "Arrêter l'aperçu" : "Écouter un aperçu");
         play.Click += async (_, _) => await TogglePreviewAsync(clip);
+
+        var info = new Button
+        {
+            Content = "ℹ",
+            Width = 34,
+            Height = 34,
+            Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        info.Classes.Add("icon-btn");
+        ToolTip.SetTip(info, "Voir détails, prompt et paroles");
+        info.Click += async (_, _) => await ShowClipDetailsAsync(clip);
+
         var d = (int)clip.Duration;
         var dur = new TextBlock
         {
             Text = d > 0 ? $"{d / 60}:{d % 60:00}" : "–:–",
-            VerticalAlignment = VerticalAlignment.Center, MinWidth = 48, TextAlignment = TextAlignment.Right,
+            FontSize = 12,
+            Opacity = 0.75,
+            VerticalAlignment = VerticalAlignment.Center,
+            MinWidth = 44,
+            TextAlignment = TextAlignment.Right,
         };
-        Grid.SetColumn(texts, 1);
-        Grid.SetColumn(play, 2);
-        Grid.SetColumn(dur, 3);
-        row.Children.Add(check); row.Children.Add(texts); row.Children.Add(play); row.Children.Add(dur);
+
+        Grid.SetColumn(check, 0);
+        Grid.SetColumn(artBox, 1);
+        Grid.SetColumn(texts, 2);
+        Grid.SetColumn(play, 3);
+        Grid.SetColumn(info, 4);
+        Grid.SetColumn(dur, 5);
+        row.Children.Add(check);
+        row.Children.Add(artBox);
+        row.Children.Add(texts);
+        row.Children.Add(play);
+        row.Children.Add(info);
+        row.Children.Add(dur);
         return row;
     }
 
-    private string PlayGlyph(string clipId)
+    private static async Task LoadImageIntoAsync(Image target, string url, int decodeWidth)
     {
-        if (_previewingClipId == clipId && AudioPreview.IsPlaying) return "■";
-        return "▶";
+        target.Tag = url;
+        var bmp = await ArtworkCache.LoadAsync(url, decodeWidth);
+        if (bmp != null)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (Equals(target.Tag, url)) target.Source = bmp;
+            });
+        }
+    }
+
+    private IBrush? TryGetBrush(string key) =>
+        Application.Current?.TryFindResource(key, ActualThemeVariant, out var val) == true ? val as IBrush : null;
+
+    private async Task ShowClipDetailsAsync(SunoApi.Clip clip)
+    {
+        var artImg = new Image { Stretch = Stretch.UniformToFill };
+        var artBox = new Border
+        {
+            Width = 96,
+            Height = 96,
+            CornerRadius = new CornerRadius(14),
+            ClipToBounds = true,
+            Background = TryGetBrush("StudioGradient") ?? Brushes.MediumPurple,
+            Child = new Grid
+            {
+                Children =
+                {
+                    new TextBlock { Text = "♪", FontSize = 34, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+                    artImg,
+                },
+            },
+        };
+        if (!string.IsNullOrWhiteSpace(clip.ImageUrl))
+            _ = LoadImageIntoAsync(artImg, clip.ImageUrl, 192);
+
+        var d = (int)clip.Duration;
+        var metaLine = $"{clip.Artist}"
+            + (clip.Model.Length > 0 ? $" · {clip.Model}" : "")
+            + (d > 0 ? $" · {d / 60}:{d % 60:00}" : "")
+            + (clip.CreatedAt.Length >= 10 ? $" · {clip.CreatedAt[..10]}" : "");
+
+        var header = new Grid { ColumnDefinitions = new("Auto,*") };
+        header.Children.Add(artBox);
+        var infoStack = new StackPanel { Spacing = 6, Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        infoStack.Children.Add(new TextBlock { Text = clip.Title, FontSize = 18, FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap });
+        infoStack.Children.Add(new TextBlock { Text = metaLine, FontSize = 12, Opacity = 0.78 });
+        if (!string.IsNullOrWhiteSpace(clip.Tags))
+            infoStack.Children.Add(new TextBlock { Text = clip.Tags, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = TryGetBrush("AccentTextBrush") ?? Brushes.MediumPurple });
+        Grid.SetColumn(infoStack, 1);
+        header.Children.Add(infoStack);
+
+        var body = new StackPanel { Spacing = 12 };
+        body.Children.Add(header);
+
+        if (!string.IsNullOrWhiteSpace(clip.Prompt))
+        {
+            body.Children.Add(new TextBlock { Text = "Prompt", FontWeight = FontWeight.SemiBold, FontSize = 13 });
+            body.Children.Add(new Border
+            {
+                Background = TryGetBrush("BgCardElevated") ?? Brushes.Transparent,
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 8),
+                Child = new TextBlock { Text = clip.Prompt, TextWrapping = TextWrapping.Wrap, FontSize = 12 },
+            });
+        }
+
+        if (!string.IsNullOrWhiteSpace(clip.Lyrics))
+        {
+            body.Children.Add(new TextBlock { Text = "Paroles", FontWeight = FontWeight.SemiBold, FontSize = 13 });
+            body.Children.Add(new Border
+            {
+                Background = TryGetBrush("BgCardElevated") ?? Brushes.Transparent,
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 10),
+                Child = new TextBlock { Text = clip.Lyrics, TextWrapping = TextWrapping.Wrap, FontSize = 12 },
+            });
+        }
+
+        var btnPlay = new Button { Content = "▶ Écouter" };
+        var btnExp = new Button { Content = "Exporter cette piste" };
+        btnExp.Classes.Add("accent");
+        var btnClose = new Button { Content = "Fermer" };
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 8,
+            Margin = new Thickness(0, 12, 0, 0),
+            Children = { btnPlay, btnExp, btnClose },
+        };
+
+        var root = new DockPanel { Margin = new Thickness(20) };
+        DockPanel.SetDock(actions, Dock.Bottom);
+        root.Children.Add(actions);
+        root.Children.Add(new ScrollViewer { Content = body, MaxHeight = 420 });
+
+        var dlg = new Window
+        {
+            Title = clip.Title,
+            Width = 560,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = false,
+            Content = root,
+        };
+        btnPlay.Click += async (_, _) => await TogglePreviewAsync(clip);
+        btnExp.Click += async (_, _) =>
+        {
+            dlg.Close();
+            if (!_job.Running)
+            {
+                await RunJobAsync(ct => Jobs.RunExportAsync(new List<SunoApi.Clip> { clip }, _job, ct));
+                UpdateFileControls();
+            }
+        };
+        btnClose.Click += (_, _) => dlg.Close();
+        await dlg.ShowDialog(this);
     }
 
     private async Task TogglePreviewAsync(SunoApi.Clip clip)
     {
-        if (_previewingClipId == clip.Id && AudioPreview.IsPlaying)
+        if (_previewingClipId == clip.Id && (AudioPreview.IsPlaying || _previewLoading))
         {
-            AudioPreview.Stop(); _previewingClipId = ""; RenderClips(); return;
+            StopPreview();
+            return;
         }
         AudioPreview.Stop();
         _previewingClipId = clip.Id;
+        _previewLoading = true;
         libJob.Text = $"Aperçu de « {clip.Title} »…";
+        UpdateMiniPlayer();
         RenderClips();
         try
         {
@@ -272,13 +645,18 @@ public partial class MainWindow : Window
             libJob.Text = AudioPreview.IsPlaying ? $"Lecture : {clip.Title}" : "Aperçu terminé";
         }
         catch (Exception e) { libJob.Text = $"Aperçu impossible : {e.Message}"; }
-        _previewingClipId = AudioPreview.IsPlaying ? clip.Id : "";
-        RenderClips();
+        finally
+        {
+            _previewLoading = false;
+            _previewingClipId = AudioPreview.IsPlaying ? clip.Id : "";
+            UpdateMiniPlayer();
+            RenderClips();
+        }
     }
 
     private void ToggleAllClips()
     {
-        var all = _visibleClips.All(clip => _selectedClips.Contains(clip.Id));
+        var all = _visibleClips.Count > 0 && _visibleClips.All(clip => _selectedClips.Contains(clip.Id));
         foreach (var clip in _visibleClips)
         {
             if (all) _selectedClips.Remove(clip.Id);
@@ -300,18 +678,45 @@ public partial class MainWindow : Window
         var clips = _visibleClips.Where(c => _selectedClips.Contains(c.Id)).ToList();
         if (clips.Count == 0) return;
         foreach (var clip in clips) _selectedClips.Remove(clip.Id);
-        await RunJobAsync(() => Jobs.RunExportAsync(clips, _job));
+        await RunJobAsync(ct => Jobs.RunExportAsync(clips, _job, ct));
         UpdateFileControls();
         RenderClips();
     }
 
     // ---------- Fichiers ----------
 
+    private void SetFileFilter(FileFilter filter)
+    {
+        _fileFilter = filter;
+        UpdateFilterChips();
+        RenderFilteredFiles();
+    }
+
+    private void UpdateFilterChips()
+    {
+        void StyleChip(Button b, bool active, string label)
+        {
+            b.Content = label;
+            b.Classes.Remove("chip");
+            b.Classes.Remove("chip-active");
+            b.Classes.Add(active ? "chip-active" : "chip");
+        }
+        var total = _allFileEntries.Count;
+        var sources = _allFileEntries.Count(e => e.Convertible);
+        var mp3 = _allFileEntries.Count(e => e.Extension == ".mp3");
+        var lyrics = _allFileEntries.Count(e => e.Extension is ".txt" or ".lrc");
+        StyleChip(btnFilterAll, _fileFilter == FileFilter.All, $"Tous ({total})");
+        StyleChip(btnFilterSources, _fileFilter == FileFilter.Sources, $"À convertir ({sources})");
+        StyleChip(btnFilterMp3, _fileFilter == FileFilter.Mp3, $"MP3 ({mp3})");
+        StyleChip(btnFilterLyrics, _fileFilter == FileFilter.Lyrics, $"Paroles ({lyrics})");
+        tabFiles.Header = sources > 0 ? $"Fichiers ({sources})" : "Fichiers";
+    }
+
     private void UpdateFileControls()
     {
-        folderLabel.Text = $"Dossier : {Settings.Current.ExportFolder}";
-        fileList.Items.Clear();
+        folderLabel.Text = Settings.Current.ExportFolder;
         _convertibleFiles.Clear();
+        _allFileEntries.Clear();
         var dir = Settings.Current.ExportFolder;
         List<ExportFiles.Entry> entries;
         try { entries = ExportFiles.List(dir); }
@@ -319,48 +724,282 @@ public partial class MainWindow : Window
         {
             filesStatus.Text = "Impossible de lire ce dossier. Vérifie son emplacement et ses permissions.";
             _selectedFiles.Clear();
+            fileList.Items.Clear();
+            UpdateFilterChips();
             UpdateConvertButton();
             return;
         }
+        _allFileEntries = entries;
         _convertibleFiles.AddRange(entries.Where(e => e.Convertible).Select(e => e.File.FullName));
         _selectedFiles.IntersectWith(_convertibleFiles);
-        filesStatus.Text = entries.Count == 0 ? "Aucun fichier exporté dans ce dossier."
-            : $"{entries.Count} fichier(s), {_convertibleFiles.Count} source(s) convertible(s) en MP3.";
-        foreach (var entry in entries)
+        var totalSize = entries.Sum(e => e.File.Length);
+        filesStatus.Text = entries.Count == 0
+            ? "Aucun fichier exporté dans ce dossier."
+            : $"{entries.Count} fichier(s) · {FormatSize(totalSize)} · {_convertibleFiles.Count} source(s) à convertir";
+        UpdateFilterChips();
+        RenderFilteredFiles();
+        UpdateConvertButton();
+    }
+
+    private void RenderFilteredFiles()
+    {
+        fileList.Items.Clear();
+        IEnumerable<ExportFiles.Entry> filtered = _fileFilter switch
+        {
+            FileFilter.Sources => _allFileEntries.Where(e => e.Convertible),
+            FileFilter.Mp3 => _allFileEntries.Where(e => e.Extension == ".mp3"),
+            FileFilter.Lyrics => _allFileEntries.Where(e => e.Extension is ".txt" or ".lrc"),
+            _ => _allFileEntries,
+        };
+
+        foreach (var entry in filtered)
         {
             var f = entry.File;
             var ext = entry.Extension;
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new(2, 4) };
+            var (badgeBgKey, badgeFgKey, badgeText, typeLabel) = ext switch
+            {
+                ".mp3" => ("SuccessBg", "SuccessFg", "MP3", "MP3 taggé"),
+                ".txt" => ("InfoBg", "InfoFg", "TXT", "Sidecar & paroles"),
+                ".lrc" => ("InfoBg", "InfoFg", "LRC", "Paroles synchronisées"),
+                ".wav" => ("WarnBg", "WarnFg", "WAV", "Source WAV"),
+                _ => ("WarnBg", "WarnFg", "M4A", "Source M4A"),
+            };
+
+            var rowGrid = new Grid { ColumnDefinitions = new("Auto,Auto,*,Auto") };
+
             if (entry.Convertible)
             {
-                var check = new CheckBox { IsChecked = _selectedFiles.Contains(f.FullName), VerticalAlignment = VerticalAlignment.Center };
+                var check = new CheckBox
+                {
+                    IsChecked = _selectedFiles.Contains(f.FullName),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 10, 0),
+                };
                 check.IsCheckedChanged += (_, _) =>
                 {
                     if (check.IsChecked == true) _selectedFiles.Add(f.FullName); else _selectedFiles.Remove(f.FullName);
                     UpdateConvertButton();
                 };
-                row.Children.Add(check);
+                rowGrid.Children.Add(check);
             }
-            else row.Children.Add(new Border { Width = 20 });
-            var name = new TextBlock { Text = f.Name, Width = 560, TextTrimming = TextTrimming.CharacterEllipsis };
-            row.Children.Add(name);
-            row.Children.Add(new TextBlock { Text = FormatSize(f.Length), Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center });
+            else
+            {
+                rowGrid.Children.Add(new Border { Width = 30 });
+            }
+
+            var badge = new Border
+            {
+                Width = 44,
+                Height = 32,
+                CornerRadius = new CornerRadius(8),
+                Background = TryGetBrush(badgeBgKey) ?? Brushes.DarkSlateGray,
+                Margin = new Thickness(0, 0, 12, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = badgeText,
+                    FontSize = 11,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = TryGetBrush(badgeFgKey) ?? Brushes.White,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+            Grid.SetColumn(badge, 1);
+            rowGrid.Children.Add(badge);
+
+            var infoCol = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+            infoCol.Children.Add(new TextBlock
+            {
+                Text = f.Name,
+                FontWeight = FontWeight.SemiBold,
+                FontSize = 13,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+            infoCol.Children.Add(new TextBlock
+            {
+                Text = $"{typeLabel} · {FormatSize(f.Length)}",
+                FontSize = 11,
+                Opacity = 0.72,
+            });
+            Grid.SetColumn(infoCol, 2);
+            rowGrid.Children.Add(infoCol);
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+
+            if (ext is ".mp3" or ".m4a" or ".wav")
+            {
+                var playingThis = _previewingClipId == f.FullName && (AudioPreview.IsPlaying || _previewLoading);
+                var listen = new Button
+                {
+                    Content = playingThis ? "■" : "▶",
+                    Width = 32,
+                    Height = 32,
+                };
+                listen.Classes.Add(playingThis ? "accent" : "icon-btn");
+                ToolTip.SetTip(listen, playingThis ? "Arrêter" : "Écouter");
+                listen.Click += async (_, _) => await ToggleLocalPreviewAsync(f.FullName);
+                actions.Children.Add(listen);
+            }
+
             if (ext == ".mp3")
             {
-                var open = new Button { Content = "Ouvrir le dossier", FontSize = 11, Padding = new(8, 2) };
+                var open = new Button { Content = "Révéler", FontSize = 12, Padding = new Thickness(10, 5) };
                 open.Click += (_, _) => OpenInFolder(f.FullName);
-                row.Children.Add(open);
-                var listen = new Button { Content = "▶", Width = 32, Height = 30 };
-                listen.Click += async (_, _) =>
-                {
-                    AudioPreview.Stop();
-                    try { await Task.Run(() => AudioPreview.Play(f.FullName)); } catch (Exception e) { filesJob.Text = e.Message; }
-                };
-                row.Children.Add(listen);
+                actions.Children.Add(open);
             }
-            fileList.Items.Add(row);
+
+            if (ext is ".txt" or ".lrc")
+            {
+                var view = new Button { Content = "Voir", FontSize = 12, Padding = new Thickness(10, 5) };
+                view.Click += async (_, _) => await ShowSidecarViewerAsync(f);
+                actions.Children.Add(view);
+            }
+
+            var del = new Button { Content = "✕", Width = 32, Height = 32 };
+            del.Classes.Add("danger-subtle");
+            ToolTip.SetTip(del, "Supprimer ce fichier");
+            del.Click += async (_, _) => await ConfirmDeleteFileAsync(f);
+            actions.Children.Add(del);
+
+            Grid.SetColumn(actions, 3);
+            rowGrid.Children.Add(actions);
+
+            var card = new Border
+            {
+                Background = TryGetBrush("BgCard") ?? Brushes.Transparent,
+                BorderBrush = TryGetBrush("BorderSubtle") ?? Brushes.Transparent,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(12, 9),
+                Margin = new Thickness(0, 3),
+                Child = rowGrid,
+            };
+            fileList.Items.Add(card);
         }
-        UpdateConvertButton();
+    }
+
+    private async Task ToggleLocalPreviewAsync(string fullPath)
+    {
+        if (_previewingClipId == fullPath && (AudioPreview.IsPlaying || _previewLoading))
+        {
+            StopPreview();
+            return;
+        }
+        AudioPreview.Stop();
+        _previewingClipId = fullPath;
+        _previewLoading = true;
+        UpdateMiniPlayer();
+        RenderFilteredFiles();
+        try
+        {
+            await Jobs.PreviewLocalAsync(fullPath, Path.Combine(Path.GetTempPath(), "sunoexporter-cache"));
+        }
+        catch (Exception e) { filesJob.Text = $"Lecture impossible : {e.Message}"; }
+        finally
+        {
+            _previewLoading = false;
+            _previewingClipId = AudioPreview.IsPlaying ? fullPath : "";
+            UpdateMiniPlayer();
+            RenderFilteredFiles();
+        }
+    }
+
+    private async Task ShowSidecarViewerAsync(FileInfo file)
+    {
+        string content;
+        try { content = await File.ReadAllTextAsync(file.FullName); }
+        catch (Exception e) { filesJob.Text = e.Message; return; }
+
+        var title = file.Name;
+        var subtitle = "";
+        var bodyText = content;
+        if (file.Extension.Equals(".txt", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var meta = SidecarMeta.Parse(content);
+                if (!string.IsNullOrWhiteSpace(meta.Title)) title = meta.Title;
+                subtitle = $"{meta.Artist}" + (meta.Model.Length > 0 ? $" · {meta.Model}" : "")
+                    + (meta.Tags.Length > 0 ? $" · {meta.Tags}" : "");
+                if (!string.IsNullOrWhiteSpace(meta.Lyrics)) bodyText = meta.Lyrics;
+            }
+            catch { }
+        }
+
+        var ok = new Button { Content = "Fermer", HorizontalAlignment = HorizontalAlignment.Right, MinWidth = 90 };
+        var stack = new StackPanel { Spacing = 10 };
+        stack.Children.Add(new TextBlock { Text = title, FontSize = 17, FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap });
+        if (!string.IsNullOrWhiteSpace(subtitle))
+            stack.Children.Add(new TextBlock { Text = subtitle, FontSize = 12, Opacity = 0.75, TextWrapping = TextWrapping.Wrap });
+        stack.Children.Add(new Border
+        {
+            Background = TryGetBrush("BgCardElevated") ?? Brushes.Transparent,
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12, 10),
+            Child = new TextBlock { Text = bodyText, TextWrapping = TextWrapping.Wrap, FontSize = 12 },
+        });
+
+        var dock = new DockPanel { Margin = new Thickness(20) };
+        DockPanel.SetDock(ok, Dock.Bottom);
+        ok.Margin = new Thickness(0, 12, 0, 0);
+        dock.Children.Add(ok);
+        dock.Children.Add(new ScrollViewer { Content = stack, MaxHeight = 460 });
+
+        var dlg = new Window
+        {
+            Title = file.Name,
+            Width = 540,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = false,
+            Content = dock,
+        };
+        ok.Click += (_, _) => dlg.Close();
+        await dlg.ShowDialog(this);
+    }
+
+    private async Task ConfirmDeleteFileAsync(FileInfo file)
+    {
+        var btnCancel = new Button { Content = "Annuler", MinWidth = 84 };
+        var btnConfirm = new Button { Content = "Supprimer", MinWidth = 96 };
+        btnConfirm.Classes.Add("accent");
+
+        var confirmed = false;
+        var dlg = new Window
+        {
+            Title = "Supprimer le fichier ?",
+            Width = 420,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = false,
+            Content = new StackPanel
+            {
+                Margin = new Thickness(20),
+                Spacing = 14,
+                Children =
+                {
+                    new TextBlock { Text = $"« {file.Name} » sera supprimé définitivement du dossier d'export.", TextWrapping = TextWrapping.Wrap },
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        Spacing = 8,
+                        Children = { btnCancel, btnConfirm },
+                    },
+                },
+            },
+        };
+        btnCancel.Click += (_, _) => dlg.Close();
+        btnConfirm.Click += (_, _) => { confirmed = true; dlg.Close(); };
+        await dlg.ShowDialog(this);
+
+        if (confirmed)
+        {
+            if (_previewingClipId == file.FullName) StopPreview();
+            try { File.Delete(file.FullName); } catch (Exception e) { filesJob.Text = e.Message; }
+            UpdateFileControls();
+        }
     }
 
     private void UpdateConvertButton()
@@ -382,7 +1021,7 @@ public partial class MainWindow : Window
         var files = _selectedFiles.Where(File.Exists).ToList();
         if (files.Count == 0) { UpdateFileControls(); return; }
         _selectedFiles.Clear();
-        await RunJobAsync(() => Jobs.RunConvertAsync(files, _job));
+        await RunJobAsync(ct => Jobs.RunConvertAsync(files, _job, ct));
         UpdateFileControls();
     }
 
@@ -392,6 +1031,21 @@ public partial class MainWindow : Window
         >= 1_000 => $"{b / 1_000} Ko",
         _ => $"{b} o",
     };
+
+    private void OpenDirectory(string dir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            if (OperatingSystem.IsWindows())
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+            else if (OperatingSystem.IsMacOS())
+                Process.Start(new ProcessStartInfo("open", $"\"{dir}\"") { UseShellExecute = true });
+            else
+                Process.Start(new ProcessStartInfo("xdg-open", $"\"{dir}\"") { UseShellExecute = true });
+        }
+        catch (Exception e) { filesJob.Text = $"Explorateur indisponible : {e.Message}"; }
+    }
 
     private void OpenInFolder(string path)
     {
@@ -409,26 +1063,38 @@ public partial class MainWindow : Window
 
     // ---------- Jobs & UI ----------
 
-    private async Task RunJobAsync(Func<Task> body)
+    private async Task RunJobAsync(Func<CancellationToken, Task> body)
     {
+        _jobCts?.Dispose();
+        _jobCts = new CancellationTokenSource();
         _job = new JobProgress { OnUi = p => Dispatcher.UIThread.Post(() => RenderJob(p)) };
-        await body();
+        UpdateExportButton();
+        UpdateConvertButton();
+        try { await body(_jobCts.Token); }
+        finally
+        {
+            _jobCts?.Dispose();
+            _jobCts = null;
+            UpdateExportButton();
+            UpdateConvertButton();
+        }
     }
 
     private void RenderJob(JobProgress p)
     {
-        var (bar, text) = tabs.SelectedIndex switch
-        {
-            0 => (libProgress, libJob),
-            _ => (filesProgress, filesJob),
-        };
-        bar.IsVisible = p.Running;
+        globalJobBanner.IsVisible = p.Running;
+        var text = tabs.SelectedIndex == 0 ? libJob : filesJob;
+        libProgress.IsVisible = false;
+        filesProgress.IsVisible = false;
+
         if (p.Running)
         {
-            bar.IsIndeterminate = false;
-            bar.Maximum = Math.Max(1, p.Total);
-            bar.Value = p.Current;
-            text.Text = p.Message;
+            globalJobProgress.IsIndeterminate = false;
+            globalJobProgress.Maximum = Math.Max(1, p.Total);
+            globalJobProgress.Value = p.Current + 1;
+            globalJobTitle.Text = p.Message;
+            globalJobCount.Text = p.Total > 0 ? $"{Math.Min(p.Current + 1, p.Total)} / {p.Total}" : "";
+            text.Text = "";
             _jobWasRunning = true;
         }
         else
@@ -440,21 +1106,33 @@ public partial class MainWindow : Window
                 _ = ShowDialog(p);
             }
         }
+        UpdateExportButton();
+        UpdateConvertButton();
     }
 
     private async Task ShowDialog(JobProgress p)
     {
-        var body = p.Errors.Count == 0 ? "Aucune erreur." : string.Join("\n", p.Errors).Truncate(1200);
+        var body = p.Errors.Count == 0 ? "Traitement terminé sans aucune erreur." : string.Join("\n", p.Errors).Truncate(1200);
         var ok = new Button { Content = "OK", HorizontalAlignment = HorizontalAlignment.Right, MinWidth = 90 };
+        ok.Classes.Add("accent");
         var dlg = new Window
         {
             Title = p.Message,
-            Content = new StackPanel { Margin = new(16), Spacing = 12, Children = {
-                new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap },
-                ok,
-            } },
+            Content = new StackPanel
+            {
+                Margin = new Thickness(20),
+                Spacing = 14,
+                Children =
+                {
+                    new TextBlock { Text = p.Message, FontSize = 16, FontWeight = FontWeight.Bold },
+                    new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap, FontSize = 13 },
+                    ok,
+                },
+            },
             SizeToContent = SizeToContent.Height,
-            Width = 460, WindowStartupLocation = WindowStartupLocation.CenterOwner, CanResize = false,
+            Width = 460,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = false,
         };
         ok.Click += (_, _) => dlg.Close();
         await dlg.ShowDialog(this);
@@ -563,8 +1241,7 @@ public partial class MainWindow : Window
 
     private void ClearLibrary()
     {
-        AudioPreview.Stop();
-        _previewingClipId = "";
+        StopPreview();
         _clipLoad?.Cancel();
         _workspaces.Clear();
         _clipsByWs.Clear();
@@ -600,24 +1277,33 @@ public partial class MainWindow : Window
         var session = ClerkAuth.SessionCookie;
         var expired = session != null && ClerkAuth.DecodeJwt(session) is { Exp: > 0 } claims
             && claims.Exp <= DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        sessionStatus.Text = session == null ? "Non connecté"
-            : expired ? "Session expirée"
-            : _sessionRejected ? "Session refusée par Suno"
-            : _sessionVerified ? "Connecté à Suno"
-            : "Session enregistrée — en attente de vérification";
+
+        var (statusLabel, pillLabel, dotColor) = (session, expired, _sessionRejected, _sessionVerified) switch
+        {
+            (null, _, _, _) => ("Non connecté", "Non connecté", "#A69EC2"),
+            (_, true, _, _) => ("Session expirée", "Expirée", "#FBBF24"),
+            (_, _, true, _) => ("Session refusée par Suno", "Refusée", "#F87171"),
+            (_, _, _, true) => ("Connecté à Suno", "Connecté", "#34D399"),
+            _ => ("Session enregistrée — en attente de vérification", "En attente…", "#A78BFA"),
+        };
+
+        sessionStatus.Text = statusLabel;
+        headerStatusText.Text = pillLabel;
+        statusDot.Fill = new SolidColorBrush(Color.Parse(dotColor));
         btnLogout.IsEnabled = session != null && !_checkingSession;
         btnAccount.IsVisible = session == null || expired || _sessionRejected;
     }
 
     private void SaveSettings()
     {
+        if (_initializingSettings) return;
         var s = Settings.Current;
         var folder = folderBox.Text?.Trim();
         if (!string.IsNullOrEmpty(folder)) s.ExportFolder = folder!;
         s.NamePattern = patternBox.SelectedIndex switch { 1 => "title", 2 => "artist_title", _ => "title_artist" };
         s.DeleteSourcesAfterConvert = deleteSourcesCheck.IsChecked == true;
         s.Save();
-        folderLabel.Text = $"Dossier : {s.ExportFolder}";
+        folderLabel.Text = s.ExportFolder;
     }
 
     private async Task BrowseFolderAsync()

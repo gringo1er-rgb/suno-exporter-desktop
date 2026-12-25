@@ -1,25 +1,124 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="SunoExporter.MainWindow"
-        Width="960" Height="680" MinWidth="720" MinHeight="480"
-        Title="Suno Exporter">
-  <DockPanel Margin="10">
-    <TabControl x:Name="tabs">
+        Width="1060" Height="740" MinWidth="780" MinHeight="520"
+        Title="Suno Exporter"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="PreferSystemChrome"
+        ExtendClientAreaTitleBarHeightHint="48">
+
+  <DockPanel>
+    <!-- Top macOS-friendly Studio Header -->
+    <Border x:Name="headerBar" DockPanel.Dock="Top"
+            Background="{DynamicResource BgHeader}"
+            BorderBrush="{DynamicResource BorderSubtle}"
+            BorderThickness="0,0,0,1"
+            Padding="18,10">
+      <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+        <!-- Brand mark + title (extra left margin applied on macOS for traffic lights) -->
+        <StackPanel x:Name="headerBrand" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <Border Width="30" Height="30" CornerRadius="9" Background="{StaticResource StudioGradient}">
+            <TextBlock Text="♪" FontSize="17" FontWeight="Bold" Foreground="White"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <StackPanel VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+              <TextBlock Text="Suno Exporter" FontSize="15" FontWeight="Bold" VerticalAlignment="Center"/>
+              <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="6" Padding="6,2" VerticalAlignment="Center">
+                <TextBlock Text="v2.0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}"/>
+              </Border>
+            </StackPanel>
+          </StackPanel>
+        </StackPanel>
+
+        <!-- Right status & quick theme toggle -->
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button x:Name="btnHeaderStatus" Classes="chip" Padding="10,5">
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <Ellipse x:Name="statusDot" Width="8" Height="8" Fill="#A69EC2"/>
+              <TextBlock x:Name="headerStatusText" Text="Non connecté" FontSize="12"/>
+            </StackPanel>
+          </Button>
+          <Button x:Name="btnQuickTheme" Classes="icon-btn" Width="32" Height="32"
+                  ToolTip.Tip="Basculer thème Sombre / Clair">
+            <TextBlock x:Name="themeIcon" Text="☀" FontSize="14"/>
+          </Button>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Bottom persistent Mini-Player Bar -->
+    <Border x:Name="miniPlayerBar" DockPanel.Dock="Bottom" IsVisible="False"
+            Background="{DynamicResource BgCardElevated}"
+            BorderBrush="{DynamicResource BorderAccent}"
+            BorderThickness="0,1,0,0"
+            Padding="16,10">
+      <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+        <Border x:Name="miniPlayerArtBox" Width="40" Height="40" CornerRadius="10"
+                Background="{StaticResource StudioGradient}" ClipToBounds="True">
+          <Grid>
+            <TextBlock Text="♪" FontSize="18" FontWeight="Bold" Foreground="White"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Image x:Name="miniPlayerArt" Stretch="UniformToFill"/>
+          </Grid>
+        </Border>
+        <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+          <TextBlock x:Name="miniPlayerTitle" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis"/>
+          <TextBlock x:Name="miniPlayerSub" FontSize="11" Foreground="{DynamicResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+        <Button x:Name="btnMiniStop" Grid.Column="2" Classes="accent" Padding="14,6">■ Arrêter</Button>
+      </Grid>
+    </Border>
+
+    <!-- Global Job Progress Banner -->
+    <Border x:Name="globalJobBanner" DockPanel.Dock="Top" IsVisible="False"
+            Background="{DynamicResource AccentSoftBrush}"
+            BorderBrush="{DynamicResource BorderAccent}"
+            BorderThickness="1"
+            CornerRadius="12"
+            Margin="16,12,16,0"
+            Padding="14,10">
+      <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <TextBlock x:Name="globalJobTitle" FontWeight="SemiBold" FontSize="13"
+                     Foreground="{DynamicResource AccentTextBrush}"/>
+          <TextBlock x:Name="globalJobCount" FontSize="12" Opacity="0.85"
+                     Foreground="{DynamicResource AccentTextBrush}" VerticalAlignment="Center"/>
+        </StackPanel>
+        <Button x:Name="btnCancelJob" Grid.Column="1" Classes="chip" Padding="10,4" Content="Annuler"/>
+        <ProgressBar x:Name="globalJobProgress" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0"/>
+      </Grid>
+    </Border>
+
+    <!-- Main Tabs Area -->
+    <TabControl x:Name="tabs" Margin="16,12,16,14">
+      <!-- TAB 1: BIBLIOTHÈQUE -->
       <TabItem Header="Bibliothèque">
-        <DockPanel>
-          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
-            <ComboBox x:Name="workspaceBox" MinWidth="220"/>
-            <TextBox x:Name="searchBox" Width="220" Watermark="Rechercher…"/>
-            <Button x:Name="btnReload">↻</Button>
-            <Button x:Name="btnAllLib">Tout / Rien</Button>
-            <Button x:Name="btnAccount" Classes="accent" IsVisible="False">Se connecter</Button>
-            <TextBlock x:Name="libStatus" VerticalAlignment="Center" Margin="8,0,0,0" Opacity="0.7"/>
-          </StackPanel>
-          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
-            <Button x:Name="btnExport" Classes="accent" FontWeight="Bold">Exporter (0)</Button>
-            <ProgressBar x:Name="libProgress" Width="260" IsVisible="False"/>
-            <TextBlock x:Name="libJob" VerticalAlignment="Center" Opacity="0.8"/>
-          </StackPanel>
+        <DockPanel Margin="0,12,0,0">
+          <!-- Toolbar card -->
+          <Border DockPanel.Dock="Top" Classes="toolbar-card" Margin="0,0,0,10">
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" VerticalAlignment="Center">
+              <ComboBox x:Name="workspaceBox" MinWidth="220" MaxWidth="300"/>
+              <TextBox x:Name="searchBox" Grid.Column="1" Margin="10,0"
+                       Watermark="Rechercher titre, artiste, tags, modèle…"/>
+              <Button x:Name="btnReload" Grid.Column="2" Classes="icon-btn" Margin="0,0,6,0"
+                      ToolTip.Tip="Actualiser la bibliothèque">↻</Button>
+              <Button x:Name="btnAllLib" Grid.Column="3" Margin="0,0,6,0">Tout / Rien</Button>
+              <Button x:Name="btnAccount" Grid.Column="4" Classes="accent" Margin="0,0,6,0" IsVisible="False">Se connecter</Button>
+              <Button x:Name="btnExport" Grid.Column="5" Classes="accent">Exporter (0)</Button>
+            </Grid>
+          </Border>
+
+          <!-- Status strip -->
+          <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="4,0,4,8">
+            <TextBlock x:Name="libStatus" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center"/>
+            <TextBlock x:Name="libJob" Grid.Column="1" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center"/>
+          </Grid>
+
+          <!-- Keep hidden legacy progress bar for clean visual hierarchy (global banner handles active jobs) -->
+          <ProgressBar x:Name="libProgress" DockPanel.Dock="Bottom" IsVisible="False" Margin="0,6,0,0"/>
+
+          <!-- Track list (virtualized) -->
           <ListBox x:Name="clipList" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemsPanel>
               <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
@@ -27,65 +126,151 @@
           </ListBox>
         </DockPanel>
       </TabItem>
-      <TabItem Header="Fichiers">
-        <DockPanel>
-          <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,8">
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <Button x:Name="btnRefreshFiles">Actualiser</Button>
-              <Button x:Name="btnFilesFolder">Choisir le dossier…</Button>
-              <Button x:Name="btnAllFiles">Tout / Rien</Button>
+
+      <!-- TAB 2: FICHIERS -->
+      <TabItem x:Name="tabFiles" Header="Fichiers">
+        <DockPanel Margin="0,12,0,0">
+          <!-- Top folder & action card -->
+          <Border DockPanel.Dock="Top" Classes="toolbar-card" Margin="0,0,0,10">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <TextBlock Text="📁" FontSize="14" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="folderLabel" FontSize="12" Foreground="{DynamicResource TextSecondary}"
+                             TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                </StackPanel>
+                <Button x:Name="btnOpenExportDir" Grid.Column="1" Margin="8,0,6,0">Ouvrir le dossier</Button>
+                <Button x:Name="btnFilesFolder" Grid.Column="2" Margin="0,0,6,0">Choisir…</Button>
+                <Button x:Name="btnRefreshFiles" Grid.Column="3" Classes="icon-btn" Margin="0,0,6,0"
+                        ToolTip.Tip="Actualiser les fichiers">↻</Button>
+                <Button x:Name="btnConvert" Grid.Column="4" Classes="accent">Convertir en MP3 (0)</Button>
+              </Grid>
+
+              <!-- Filter chips + select all -->
+              <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button x:Name="btnFilterAll" Classes="chip-active" Content="Tous"/>
+                  <Button x:Name="btnFilterSources" Classes="chip" Content="À convertir"/>
+                  <Button x:Name="btnFilterMp3" Classes="chip" Content="MP3"/>
+                  <Button x:Name="btnFilterLyrics" Classes="chip" Content="Paroles"/>
+                </StackPanel>
+                <TextBlock x:Name="filesStatus" Grid.Column="1" FontSize="12"
+                           Foreground="{DynamicResource TextSecondary}"
+                           Margin="12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <Button x:Name="btnAllFiles" Grid.Column="2" Padding="10,5" FontSize="12">Tout / Rien</Button>
+              </Grid>
             </StackPanel>
-            <TextBlock x:Name="folderLabel" TextWrapping="Wrap" Opacity="0.8"/>
-            <TextBlock x:Name="filesStatus" TextWrapping="Wrap" Opacity="0.8"/>
+          </Border>
+
+          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" Margin="4,6,4,0">
+            <ProgressBar x:Name="filesProgress" Width="240" IsVisible="False"/>
+            <TextBlock x:Name="filesJob" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center"/>
           </StackPanel>
-          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
-            <Button x:Name="btnConvert" Classes="accent" FontWeight="Bold">Convertir en MP3 (0)</Button>
-            <ProgressBar x:Name="filesProgress" Width="260" IsVisible="False"/>
-            <TextBlock x:Name="filesJob" VerticalAlignment="Center" Opacity="0.8"/>
-          </StackPanel>
+
           <ScrollViewer>
             <ItemsControl x:Name="fileList"/>
           </ScrollViewer>
         </DockPanel>
       </TabItem>
-      <TabItem Header="Compte">
-        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Spacing="10" MaxWidth="640" HorizontalAlignment="Stretch" Margin="12,8">
-          <TextBlock Text="Connexion à Suno" FontSize="22" FontWeight="Bold"/>
-          <TextBlock x:Name="sessionStatus" FontWeight="SemiBold"/>
-          <Button x:Name="btnBrowserLogin" Classes="accent" FontWeight="Bold">Se connecter dans le navigateur</Button>
-          <TextBlock Text="Une fenêtre Chrome/Edge s’ouvre, isolée de tes navigations habituelles. Connecte-toi (Google, 2FA, clé ou biométrie) ; l’application récupère la session et referme la fenêtre toute seule. Ton compte Google reste mémorisé dans cette fenêtre dédiée : seule la première connexion demande toute la double authentification." TextWrapping="Wrap" Opacity="0.85"/>
-          <Expander x:Name="sessionHelp" Header="Pas à pas manuel (si le navigateur ne se ferme pas)" HorizontalAlignment="Stretch">
-            <TextBlock TextWrapping="Wrap"
-              Text="Une fois connecté sur suno.com, ouvre l’inspecteur du navigateur. Dans Chrome ou Edge : Application → Cookies. Dans Firefox : Stockage → Cookies. Dans Safari : Développement → Afficher l’inspecteur web → Stockage → Cookies (active d’abord les fonctions de développement dans Safari → Réglages → Avancées). Sélectionne https://suno.com et copie la valeur de la ligne __session. Ne partage jamais cette valeur et ne saisis pas ton mot de passe ici."/>
-          </Expander>
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBox x:Name="cookieBox" PasswordChar="●" Watermark="Valeur de session Suno" AutomationProperties.Name="Valeur de session Suno"/>
-            <Button x:Name="btnPasteCookie" Grid.Column="1" Margin="8,0,0,0">Coller</Button>
-          </Grid>
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button x:Name="btnSaveCookie" Classes="accent">Vérifier et connecter</Button>
-            <Button x:Name="btnLogout">Déconnecter l’application</Button>
+
+      <!-- TAB 3: COMPTE & RÉGLAGES -->
+      <TabItem Header="Compte &amp; Réglages">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled" Margin="0,12,0,0">
+          <StackPanel Spacing="14" MaxWidth="740" HorizontalAlignment="Stretch" Margin="0,0,0,24">
+
+            <!-- Card 1: Suno Account -->
+            <Border Classes="card">
+              <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Border Width="44" Height="44" CornerRadius="22" Background="{StaticResource StudioGradient}">
+                    <TextBlock Text="♫" FontSize="20" FontWeight="Bold" Foreground="White"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Margin="14,0" VerticalAlignment="Center">
+                    <TextBlock Text="Compte Suno" FontSize="18" FontWeight="Bold"/>
+                    <TextBlock x:Name="sessionStatus" FontSize="13" Foreground="{DynamicResource TextSecondary}"/>
+                  </StackPanel>
+                  <Button x:Name="btnLogout" Grid.Column="2" VerticalAlignment="Center">Déconnecter</Button>
+                </Grid>
+
+                <Button x:Name="btnBrowserLogin" Classes="accent" HorizontalAlignment="Left" Padding="18,10">
+                  Se connecter dans le navigateur
+                </Button>
+
+                <TextBlock Text="Une fenêtre Chrome/Edge s’ouvre, isolée de tes navigations habituelles. Connecte-toi (Google, 2FA, clé ou biométrie) ; l’application récupère la session et referme la fenêtre toute seule. Ton compte Google reste mémorisé dans ce profil dédié."
+                           FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
+
+                <TextBlock x:Name="accountMessage" FontSize="12" TextWrapping="Wrap" IsVisible="False"
+                           Foreground="{DynamicResource AccentTextBrush}"/>
+
+                <Expander x:Name="sessionHelp" Header="Import manuel du cookie __session (repli)" HorizontalAlignment="Stretch">
+                  <StackPanel Spacing="10" Margin="0,8,0,0">
+                    <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondary}"
+                               Text="Connecte-toi sur suno.com dans ton navigateur, ouvre l’inspecteur (Chrome/Edge : Application → Cookies ; Safari : Développement → Inspecteur web → Stockage → Cookies), sélectionne https://suno.com et copie la valeur de __session. Ne partage jamais cette valeur."/>
+                    <Grid ColumnDefinitions="*,Auto,Auto">
+                      <TextBox x:Name="cookieBox" PasswordChar="●" Watermark="Valeur de session Suno"
+                               AutomationProperties.Name="Valeur de session Suno"/>
+                      <Button x:Name="btnPasteCookie" Grid.Column="1" Margin="8,0,0,0">Coller</Button>
+                      <Button x:Name="btnSaveCookie" Grid.Column="2" Classes="accent" Margin="8,0,0,0">Vérifier</Button>
+                    </Grid>
+                  </StackPanel>
+                </Expander>
+              </StackPanel>
+            </Border>
+
+            <!-- Card 2: Apparence -->
+            <Border Classes="card">
+              <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                <StackPanel Spacing="2">
+                  <TextBlock Text="Apparence" FontSize="15" FontWeight="Bold"/>
+                  <TextBlock Text="Choisis le thème visuel de Suno Exporter" FontSize="12"
+                             Foreground="{DynamicResource TextSecondary}"/>
+                </StackPanel>
+                <ComboBox x:Name="themeBox" Grid.Column="1" Width="170">
+                  <ComboBoxItem Content="Sombre (Studio)"/>
+                  <ComboBoxItem Content="Clair"/>
+                  <ComboBoxItem Content="Système"/>
+                </ComboBox>
+              </Grid>
+            </Border>
+
+            <!-- Card 3: Export & Conversion -->
+            <Border Classes="card">
+              <StackPanel Spacing="14">
+                <TextBlock Text="Export &amp; Conversion MP3" FontSize="15" FontWeight="Bold"/>
+
+                <StackPanel Spacing="6">
+                  <TextBlock Text="Dossier d'export" FontWeight="SemiBold" FontSize="13"/>
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBox x:Name="folderBox"/>
+                    <Button x:Name="btnBrowse" Grid.Column="1" Margin="8,0,0,0">Parcourir…</Button>
+                  </Grid>
+                </StackPanel>
+
+                <StackPanel Spacing="6">
+                  <TextBlock Text="Nom des fichiers exportés" FontWeight="SemiBold" FontSize="13"/>
+                  <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                    <ComboBox x:Name="patternBox" Width="220">
+                      <ComboBoxItem Content="Titre - Artiste"/>
+                      <ComboBoxItem Content="Titre seul"/>
+                      <ComboBoxItem Content="Artiste - Titre"/>
+                    </ComboBox>
+                    <TextBlock x:Name="patternPreview" FontSize="12" Foreground="{DynamicResource AccentTextBrush}"
+                               VerticalAlignment="Center"/>
+                  </StackPanel>
+                </StackPanel>
+
+                <CheckBox x:Name="deleteSourcesCheck"
+                          Content="Supprimer automatiquement les .m4a et .txt après une conversion MP3 réussie"/>
+
+                <Border Background="{DynamicResource BgCardElevated}" CornerRadius="10" Padding="12,8">
+                  <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondary}"
+                             Text="Suno Exporter 2.0.0 — Conversion MP3 via ffmpeg (libmp3lame VBR q2, trame Xing, tags ID3v2.3 avec pochette et paroles synchronisées USLT/SYLT)."/>
+                </Border>
+              </StackPanel>
+            </Border>
+
           </StackPanel>
-          <TextBlock x:Name="accountMessage" TextWrapping="Wrap" IsVisible="False"/>
-          <Separator/>
-          <TextBlock Text="Dossier d'export" FontWeight="Bold"/>
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBox x:Name="folderBox" Width="380"/>
-            <Button x:Name="btnBrowse">Parcourir…</Button>
-          </StackPanel>
-          <TextBlock Text="Nom des fichiers exportés" FontWeight="Bold"/>
-          <ComboBox x:Name="patternBox" Width="260" HorizontalAlignment="Left">
-            <ComboBoxItem Content="Titre - Artiste"/>
-            <ComboBoxItem Content="Titre seul"/>
-            <ComboBoxItem Content="Artiste - Titre"/>
-          </ComboBox>
-          <CheckBox x:Name="deleteSourcesCheck"
-            Content="Supprimer les .m4a et .txt après une conversion réussie"/>
-          <Separator/>
-          <TextBlock TextWrapping="Wrap" Opacity="0.7"
-            Text="La conversion MP3 utilise ffmpeg (fourni avec l'installation, sinon : sudo apt install ffmpeg)."/>
-        </StackPanel>
         </ScrollViewer>
       </TabItem>
     </TabControl>

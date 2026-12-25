@@ -13,7 +13,7 @@ internal static class ExportFiles
         {
             return new DirectoryInfo(folder).EnumerateFiles()
                 .Select(file => new Entry(file, file.Extension.ToLowerInvariant()))
-                .Where(e => e.Convertible || e.Extension is ".mp3" or ".txt")
+                .Where(e => e.Convertible || e.Extension is ".mp3" or ".txt" or ".lrc")
                 .OrderByDescending(e => e.File.LastWriteTimeUtc)
                 .ThenBy(e => e.File.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();

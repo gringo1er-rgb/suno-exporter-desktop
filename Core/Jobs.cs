@@ -80,33 +80,39 @@ public static class Jobs
         File.WriteAllText(Path.Combine(settings.ExportFolder, baseName + ".txt"), SidecarMeta.Build(meta), new UTF8Encoding(false));
     }
 
-    public static async Task RunExportAsync(List<SunoApi.Clip> clips, JobProgress job)
+    public static async Task RunExportAsync(List<SunoApi.Clip> clips, JobProgress job, CancellationToken ct = default)
     {
         job.Running = true; job.Errors.Clear();
+        var cancelled = false;
         for (int i = 0; i < clips.Count; i++)
         {
+            if (ct.IsCancellationRequested) { cancelled = true; break; }
             var clip = clips[i];
             job.Current = i; job.Total = clips.Count;
             job.Message = $"Export de « {clip.Title} »";
             job.OnUi?.Invoke(job);
             try { await ExportClipAsync(new SunoApi(), clip, job); }
+            catch (OperationCanceledException) { cancelled = true; break; }
             catch (Exception e) { job.Errors.Add($"{clip.Title}: {e.Message}"); }
         }
-        job.Running = false; job.Current = job.Total;
-        job.Message = "Export terminé";
+        job.Running = false; job.Current = cancelled ? job.Current : job.Total;
+        job.Message = cancelled ? "Export annulé" : "Export terminé";
         job.OnUi?.Invoke(job);
-        Notify.Done("Suno Exporter", job.Errors.Count == 0 ? "Export terminé — aucune erreur"
-            : $"Export terminé — {job.Errors.Count} erreur(s)");
+        if (!cancelled)
+            Notify.Done("Suno Exporter", job.Errors.Count == 0 ? "Export terminé — aucune erreur"
+                : $"Export terminé — {job.Errors.Count} erreur(s)");
     }
 
     /** Conversion m4a → mp3 (ID3 complet + pochette), purge des sources si succès. */
-    public static async Task RunConvertAsync(List<string> m4aPaths, JobProgress job)
+    public static async Task RunConvertAsync(List<string> m4aPaths, JobProgress job, CancellationToken ct = default)
     {
         var settings = Settings.Current;
         var api = new SunoApi();
         job.Running = true; job.Errors.Clear();
+        var cancelled = false;
         for (int i = 0; i < m4aPaths.Count; i++)
         {
+            if (ct.IsCancellationRequested) { cancelled = true; break; }
             var path = m4aPaths[i];
             var name = Path.GetFileName(path);
             job.Current = i; job.Total = m4aPaths.Count;
@@ -172,13 +178,15 @@ public static class Jobs
                     if (File.Exists(txtPath)) TryDelete(txtPath);
                 }
             }
+            catch (OperationCanceledException) { cancelled = true; break; }
             catch (Exception e) { job.Errors.Add($"{name}: {e.Message}"); }
         }
-        job.Running = false; job.Current = job.Total;
-        job.Message = "Conversion terminée";
+        job.Running = false; job.Current = cancelled ? job.Current : job.Total;
+        job.Message = cancelled ? "Conversion annulée" : "Conversion terminée";
         job.OnUi?.Invoke(job);
-        Notify.Done("Suno Exporter", job.Errors.Count == 0 ? "Conversion terminée — aucune erreur"
-            : $"Conversion terminée — {job.Errors.Count} erreur(s)");
+        if (!cancelled)
+            Notify.Done("Suno Exporter", job.Errors.Count == 0 ? "Conversion terminée — aucune erreur"
+                : $"Conversion terminée — {job.Errors.Count} erreur(s)");
     }
 
     private static void TryDelete(string path) { try { File.Delete(path); } catch { } }
@@ -198,6 +206,23 @@ public static class Jobs
         var wav = Path.Combine(cacheDir, $"preview_{clip.Id}.wav");
         await File.WriteAllBytesAsync(m4a, plain);
         await Task.Run(() => Ffmpeg.ToWav(m4a, wav));
-        AudioPreview.Play(wav);
+        AudioPreview.Play(wav, clip.Id, clip.Title, clip.Artist, clip.ImageUrl);
+    }
+
+    /** Aperçu d'un fichier local (M4A/WAV/MP3) : convertit M4A en WAV si nécessaire. */
+    public static async Task PreviewLocalAsync(string filePath, string cacheDir)
+    {
+        var ext = Path.GetExtension(filePath).ToLowerInvariant();
+        var name = Path.GetFileNameWithoutExtension(filePath);
+        var playPath = filePath;
+        if (ext == ".m4a")
+        {
+            Directory.CreateDirectory(cacheDir);
+            foreach (var f in Directory.GetFiles(cacheDir, "local_preview_*")) TryDelete(f);
+            var wav = Path.Combine(cacheDir, $"local_preview_{Guid.NewGuid():N}.wav");
+            await Task.Run(() => Ffmpeg.ToWav(filePath, wav));
+            playPath = wav;
+        }
+        AudioPreview.Play(playPath, filePath, name, ext.TrimStart('.').ToUpperInvariant(), "");
     }
 }

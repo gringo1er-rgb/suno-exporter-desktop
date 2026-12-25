@@ -14,7 +14,6 @@ public static class Notify
         {
             if (OperatingSystem.IsWindows())
             {
-                // Notifie via PowerShell (NotifyIcon éphémère) sans fenêtre console.
                 var script = $"[reflection.assembly]::loadwithpartialname('System.Windows.Forms');" +
                     "$n=New-Object System.Windows.Forms.NotifyIcon;" +
                     "$n.Icon=[System.Drawing.SystemIcons]::Information;$n.Visible=$true;" +
@@ -24,7 +23,12 @@ public static class Notify
             }
             else if (OperatingSystem.IsMacOS())
             {
-                Start("osascript", $"-e 'display notification \"{body.Replace("\"", "\\\"")}\" with title \"{title.Replace("\"", "\\\"")}\"'");
+                var escBody = body.Replace("\\", "\\\\").Replace("\"", "\\\"");
+                var escTitle = title.Replace("\\", "\\\\").Replace("\"", "\\\"");
+                var psi = new ProcessStartInfo("osascript") { UseShellExecute = false, CreateNoWindow = true };
+                psi.ArgumentList.Add("-e");
+                psi.ArgumentList.Add($"display notification \"{escBody}\" with title \"{escTitle}\"");
+                Process.Start(psi);
             }
             else
             {
@@ -42,38 +46,78 @@ public static class Notify
 
 /**
  * Aperçu audio : lecture d'un fichier via le lecteur natif de chaque OS,
- * dans un processus tuable pour « stop ».
+ * dans un processus tuable pour « stop », avec notification automatique de fin.
  */
 public static class AudioPreview
 {
     private static Process? _current;
 
     public static bool IsPlaying => _current is { HasExited: false };
+    public static string CurrentId { get; private set; } = "";
+    public static string CurrentTitle { get; private set; } = "";
+    public static string CurrentSubtitle { get; private set; } = "";
+    public static string CurrentImageUrl { get; private set; } = "";
+    public static event Action? StateChanged;
 
     public static void Stop()
     {
-        try { if (IsPlaying) _current?.Kill(entireProcessTree: true); } catch { }
+        var prev = _current;
         _current = null;
+        CurrentId = "";
+        CurrentTitle = "";
+        CurrentSubtitle = "";
+        CurrentImageUrl = "";
+        try { if (prev is { HasExited: false }) prev.Kill(entireProcessTree: true); } catch { }
+        try { prev?.Dispose(); } catch { }
+        StateChanged?.Invoke();
     }
 
-    public static void Play(string wavPath)
+    public static void Play(string audioPath, string id = "", string title = "", string subtitle = "", string imageUrl = "")
     {
         Stop();
         string exe, args;
         if (OperatingSystem.IsWindows())
         {
             exe = "powershell";
-            args = $"-NoProfile -WindowStyle Hidden -Command \"(New-Object Media.SoundPlayer '{wavPath}').PlaySync()\"";
+            args = $"-NoProfile -WindowStyle Hidden -Command \"(New-Object Media.SoundPlayer '{audioPath}').PlaySync()\"";
         }
         else if (OperatingSystem.IsMacOS())
         {
-            exe = "afplay"; args = $"\"{wavPath}\"";
+            exe = "afplay"; args = $"\"{audioPath}\"";
         }
         else
         {
             exe = File.Exists("/usr/bin/aplay") ? "/usr/bin/aplay" : "paplay";
-            args = $"\"{wavPath}\"";
+            args = $"\"{audioPath}\"";
         }
-        _current = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true });
+        var proc = new Process
+        {
+            StartInfo = new ProcessStartInfo(exe, args)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            },
+            EnableRaisingEvents = true,
+        };
+        proc.Exited += (_, _) =>
+        {
+            if (ReferenceEquals(_current, proc))
+            {
+                _current = null;
+                CurrentId = "";
+                CurrentTitle = "";
+                CurrentSubtitle = "";
+                CurrentImageUrl = "";
+                StateChanged?.Invoke();
+            }
+            try { proc.Dispose(); } catch { }
+        };
+        CurrentId = id;
+        CurrentTitle = title;
+        CurrentSubtitle = subtitle;
+        CurrentImageUrl = imageUrl;
+        _current = proc;
+        proc.Start();
+        StateChanged?.Invoke();
     }
 }

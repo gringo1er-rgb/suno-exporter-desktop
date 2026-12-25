@@ -10,6 +10,7 @@ public class Settings
     public string ExportFolder { get; set; } = DefaultFolder(); // fixed: assigned below
     public string NamePattern { get; set; } = "title_artist"; // title | title_artist | artist_title
     public bool DeleteSourcesAfterConvert { get; set; } = true;
+    public string Theme { get; set; } = "dark"; // system | dark | light
 
     public static string DefaultFolder() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "SunoExport");

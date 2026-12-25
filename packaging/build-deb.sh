@@ -4,7 +4,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(dirname "$here")"
 pub="$root/publish/linux-x64"
-ver="${VER:-1.3.8}"
+ver="${VER:-2.0.0}"
 rev="${REV:-1}"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' exit

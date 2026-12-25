@@ -19,10 +19,13 @@ mkdir -p "$out"
 stage="$(mktemp -d "$out/.macos-build.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/SunoExporter.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$pub/SunoExporter" "$pub/"*.dylib "$app/Contents/MacOS/"
 cp "$FFMPEG_MAC_BIN" "$app/Contents/MacOS/ffmpeg"
 chmod +x "$app/Contents/MacOS/SunoExporter" "$app/Contents/MacOS/ffmpeg"
+if [[ -f "$root/assets/AppIcon.icns" ]]; then
+  cp "$root/assets/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+fi
 
 cat > "$app/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -32,20 +35,23 @@ cat > "$app/Contents/Info.plist" <<'EOF'
   <key>CFBundleIdentifier</key><string>fr.delaguila.sunoexporter.desktop</string>
   <key>CFBundleName</key><string>Suno Exporter</string>
   <key>CFBundleDisplayName</key><string>Suno Exporter</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.3.8</string>
-  <key>CFBundleVersion</key><string>14</string>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>CFBundleShortVersionString</key><string>2.0.0</string>
+  <key>CFBundleVersion</key><string>20</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 EOF
 
-# Les bibliothèques et ffmpeg portent déjà leur signature native. La
-# signature ad hoc du bundle signe en même temps le lanceur apphost.
+# Signature ad hoc propre de chaque composant natif puis du bundle complet.
+for bin in "$app/Contents/MacOS/"*.dylib "$app/Contents/MacOS/ffmpeg" "$app/Contents/MacOS/SunoExporter"; do
+  /usr/bin/codesign --force --sign - "$bin"
+done
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --deep --strict "$app"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
-name="SunoExporter-1.3.8-macos-arm64.zip"
+name="SunoExporter-2.0.0-macos-arm64.zip"
 /usr/bin/ditto -c -k --keepParent "$app" "$stage/$name"
 mv -f "$stage/$name" "$out/$name"
 printf '%s\n' "$out/$name"
