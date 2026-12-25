@@ -4,7 +4,6 @@
         Width="1060" Height="740" MinWidth="780" MinHeight="520"
         Title="Suno Exporter"
         ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaChromeHints="PreferSystemChrome"
         ExtendClientAreaTitleBarHeightHint="48">
 
   <DockPanel>
@@ -100,7 +99,7 @@
             <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" VerticalAlignment="Center">
               <ComboBox x:Name="workspaceBox" MinWidth="220" MaxWidth="300"/>
               <TextBox x:Name="searchBox" Grid.Column="1" Margin="10,0"
-                       Watermark="Rechercher titre, artiste, tags, modèle…"/>
+                       PlaceholderText="Rechercher titre, artiste, tags, modèle…"/>
               <Button x:Name="btnReload" Grid.Column="2" Classes="icon-btn" Margin="0,0,6,0"
                       ToolTip.Tip="Actualiser la bibliothèque">↻</Button>
               <Button x:Name="btnAllLib" Grid.Column="3" Margin="0,0,6,0">Tout / Rien</Button>
@@ -208,7 +207,7 @@
                     <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondary}"
                                Text="Connecte-toi sur suno.com dans ton navigateur, ouvre l’inspecteur (Chrome/Edge : Application → Cookies ; Safari : Développement → Inspecteur web → Stockage → Cookies), sélectionne https://suno.com et copie la valeur de __session. Ne partage jamais cette valeur."/>
                     <Grid ColumnDefinitions="*,Auto,Auto">
-                      <TextBox x:Name="cookieBox" PasswordChar="●" Watermark="Valeur de session Suno"
+                      <TextBox x:Name="cookieBox" PasswordChar="●" PlaceholderText="Valeur de session Suno"
                                AutomationProperties.Name="Valeur de session Suno"/>
                       <Button x:Name="btnPasteCookie" Grid.Column="1" Margin="8,0,0,0">Coller</Button>
                       <Button x:Name="btnSaveCookie" Grid.Column="2" Classes="accent" Margin="8,0,0,0">Vérifier</Button>

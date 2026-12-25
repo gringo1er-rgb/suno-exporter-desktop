@@ -1,15 +1,16 @@
 # Suno Exporter (Desktop)
 
-Application desktop moderne pour **macOS (Apple Silicon)**, Windows et Ubuntu (Avalonia 11.3 · .NET 10 LTS) — parité complète avec [Suno Exporter Android v2.0](https://github.com/gringo1er-rgb/suno-exporter), interface en français.
+Application desktop moderne pour **macOS (Apple Silicon)**, **Windows (x64)**, **Ubuntu/Debian (amd64)** et **Linux RISC-V 64 (`riscv64`)** — basée sur **Avalonia 12.2 · .NET 10 LTS**, parité complète avec [Suno Exporter Android v2.0](https://github.com/gringo1er-rgb/suno-exporter), interface en français.
 
 ## Nouveautés v2.0
 
-- **Interface Studio Sombre / Clair / Système** : thème aligné sur la version Android 2.0, intégration barre de titre macOS, bascule rapide Sombre/Clair et nouvelle icône macOS (`AppIcon.icns`).
+- **Interface Studio Sombre / Clair / Système** : thème aligné sur la version Android 2.0, intégration barre de titre macOS, bascule rapide Sombre/Clair et nouvelle icône (`AppIcon.icns` / `icon.svg`).
 - **Bibliothèque enrichie** : pochettes d'album chargées en cache, badges de modèle, fiche détaillée par piste (tags, prompt, paroles, écoute/export direct).
 - **Mini-lecteur persistant** : aperçu audio des pistes Suno et des fichiers locaux (M4A/WAV/MP3) avec arrêt automatique à la fin du morceau.
 - **Suivi global annulable** : bannière de progression visible depuis tous les onglets avec bouton **Annuler**.
 - **Fichiers modernisés** : filtres rapides (Tous, À convertir, MP3, Paroles), badge de sources en attente sur l'onglet, visionneuse intégrée des `.txt`/`.lrc`, suppression confirmée et ouverture directe du dossier.
-- **Socle actualisé** : .NET 10 LTS, Avalonia 11.3, macOS 12+ (Apple Silicon).
+- **Support RISC-V 64 (`linux-riscv64`)** : interface graphique native Avalonia 12 avec bibliothèques `libSkiaSharp.so` et `libHarfBuzzSharp.so` compilées pour `riscv64` (glibc et musl), packagée en `.deb` et `.tar.gz`.
+- **Socle actualisé** : .NET 10 LTS, Avalonia 12.2.2, macOS 12+ (Apple Silicon), Windows 10/11 x64, Ubuntu/Debian amd64 et Linux RISC-V 64.
 
 ## Fonctions
 
@@ -18,24 +19,39 @@ Application desktop moderne pour **macOS (Apple Silicon)**, Windows et Ubuntu (A
 - **Export M4A + TXT** : droits Mango (`POST /api/mango/rights`), KEK = SHA-256 du JWT (repli `glt`), AES-GCM + AES-CTR ; paroles et horodatages (`aligned_lyrics/v3` + repli page publique).
 - **Conversion MP3** : ffmpeg (`libmp3lame` VBR q2, trame Xing), ID3v2.3 complet (titre, artiste, album, genre, année, paroles `USLT`/`SYLT`, pochette) et nettoyage automatique des sources (optionnel).
 
+## Prérequis par plateforme
+
+- **macOS (Apple Silicon)** : autonome (ffmpeg intégré dans le `.app`).
+- **Windows (x64)** : autonome (ffmpeg intégré dans l'installeur NSIS).
+- **Ubuntu/Debian (amd64)** : `ffmpeg`, `libfontconfig1`, `libx11-6` (déclarés dans le `.deb`).
+- **Linux RISC-V 64 (`riscv64`)** : `ffmpeg`, `libfontconfig1`, `libx11-6` + runtime **.NET 10 pour `linux-riscv64`** (via `apt install dotnet-runtime-10.0` ou binaire `dotnet` dans `~/.dotnet`). Le lanceur détecte automatiquement `dotnet`.
+
 ## Construction
 
-Nécessite le SDK **.NET 10** (`brew install dotnet@10` sur macOS).
+Nécessite le SDK **.NET 10**, `dpkg-deb`, `makensis` et `unzip`.
 
 ```bash
-export PATH="/opt/homebrew/opt/dotnet@10/bin:$PATH"
 dotnet run --project tests/Tests.csproj
+
+# Ubuntu amd64
+dotnet publish -c Release -r linux-x64 --self-contained true \
+  -p:PublishSingleFile=true -p:DebugType=none -o publish/linux-x64
+bash packaging/build-deb.sh
+
+# Windows x64
+dotnet publish -c Release -r win-x64 --self-contained true \
+  -p:PublishSingleFile=true -p:DebugType=none -o publish/win-x64
+FFMPEG_WIN_ZIP=/tmp/ffbin/ffmpeg-win.zip bash packaging/build-win.sh
+
+# Linux RISC-V 64 (.deb + .tar.gz)
+dotnet publish -c Release --self-contained false \
+  -p:DebugType=none -p:UseAppHost=false -o publish/linux-riscv64
+bash packaging/build-riscv.sh
+
+# macOS Apple Silicon
 dotnet publish -c Release -r osx-arm64 --self-contained true \
   -p:PublishSingleFile=true -p:DebugType=none -o publish/osx-arm64
 FFMPEG_MAC_BIN=/chemin/vers/ffmpeg-arm64 bash packaging/build-mac.sh
-```
-
-Test de lancement macOS :
-
-```bash
-mkdir -p out/macos-smoke
-ditto -x -k out/SunoExporter-2.0.0-macos-arm64.zip out/macos-smoke
-bash tests/smoke-macos.sh out/macos-smoke/SunoExporter.app
 ```
 
 ## macOS : première ouverture

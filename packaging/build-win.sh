@@ -16,7 +16,7 @@ fi
 [[ -s "$pub/ffmpeg.exe" ]] || { echo "ffmpeg est absent : fournissez FFMPEG_WIN_ZIP." >&2; exit 1; }
 
 mkdir -p "$root/out"
-makensis -V2 -DPUBLISH="$pub" "$here/Setup.nsi"
+LC_ALL="${LC_ALL:-en_US.UTF-8}" makensis -V2 -INPUTCHARSET UTF8 -DPUBLISH="$pub" "$here/Setup.nsi"
 name="SunoExporter-2.0.0-win64-setup.exe"
 mv "$here/$name" "$root/out/$name"
 printf '%s\n' "$root/out/$name"

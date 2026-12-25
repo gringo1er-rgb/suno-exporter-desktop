@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -1171,7 +1172,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            var value = Clipboard == null ? null : await Clipboard.GetTextAsync();
+            var value = Clipboard == null ? null : await Clipboard.TryGetTextAsync();
             if (string.IsNullOrWhiteSpace(value)) { ShowAccountMessage("Le presse-papiers est vide."); return; }
             cookieBox.Text = value.Trim();
             cookieBox.Focus();
