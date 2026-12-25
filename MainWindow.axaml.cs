@@ -44,6 +44,9 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
+        var ver = typeof(MainWindow).Assembly.GetName().Version;
+        if (ver != null) versionBadge.Text = $"v{ver.Major}.{ver.Minor}.{ver.Build}";
+
         // macOS traffic-light clearance + draggable titlebar header.
         if (OperatingSystem.IsMacOS())
         {
