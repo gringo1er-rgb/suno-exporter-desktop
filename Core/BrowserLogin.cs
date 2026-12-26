@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -7,7 +9,7 @@ namespace SunoExporter;
 
 /**
  * Connexion « tout-en-un » : l'app lance un vrai navigateur (Chrome/Edge/Chromium)
- * dans un profil temporaire isolé, l'utilisateur se connecte à Suno comme
+ * dans un profil dédié isolé, l'utilisateur se connecte à Suno comme
  * d'habitude (Google, 2FA, passkeys fonctionnent), puis l'app récupère la
  * session via le protocole de débogage local et ferme la fenêtre.
  * Aucun cookie des profils personnels du navigateur n'est lu.
@@ -15,6 +17,11 @@ namespace SunoExporter;
 public static class BrowserLogin
 {
     public const string SignInUrl = "https://suno.com/sign-in";
+
+    private static readonly HttpClient LocalHttp = new(new HttpClientHandler { UseProxy = false })
+    {
+        Timeout = TimeSpan.FromSeconds(2),
+    };
 
     private static readonly string[] Candidates = BuildCandidates();
 
@@ -46,10 +53,28 @@ public static class BrowserLogin
 
     public static string? FindBrowser() => Candidates.FirstOrDefault(File.Exists);
 
-    public static string BuildArguments(string profileDir) =>
-        $"--remote-debugging-port=0 --user-data-dir=\"{profileDir}\" --no-first-run " +
-        "--no-default-browser-check --disable-features=DialMediaRouteProvider " +
+    public static int PickFreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+
+    public static string BuildArguments(string profileDir, int debugPort = 0) =>
+        $"--remote-debugging-port={debugPort} --user-data-dir=\"{profileDir}\" --no-first-run " +
+        "--no-default-browser-check --disable-background-mode --disable-features=DialMediaRouteProvider " +
         SignInUrl;
+
+    /** « DevTools listening on ws://127.0.0.1:PORT/devtools/browser/ID » → URI. */
+    public static Uri? ParseDevToolsLine(string line)
+    {
+        var idx = line.IndexOf("DevTools listening on ws://", StringComparison.Ordinal);
+        if (idx < 0) return null;
+        var rest = line[(idx + "DevTools listening on ".Length)..].Trim();
+        return Uri.TryCreate(rest, UriKind.Absolute, out var uri) ? uri : null;
+    }
 
     /** Lit <profileDir>/DevToolsActivePort (port en ligne 1, chemin WebSocket en ligne 2). */
     public static Uri? ParseDevToolsActivePort(string content)
@@ -62,16 +87,50 @@ public static class BrowserLogin
         return Uri.TryCreate($"ws://127.0.0.1:{port}{path}", UriKind.Absolute, out var uri) ? uri : null;
     }
 
-    /** « DevTools listening on ws://127.0.0.1:PORT/devtools/browser/ID » → URI. */
-    public static Uri? ParseDevToolsLine(string line)
+    /** Extrait webSocketDebuggerUrl depuis GET http://127.0.0.1:PORT/json/version. */
+    public static Uri? ParseJsonVersionDebuggerUrl(string json)
     {
-        var idx = line.IndexOf("DevTools listening on ws://", StringComparison.Ordinal);
-        if (idx < 0) return null;
-        var rest = line[(idx + "DevTools listening on ".Length)..].Trim();
-        return Uri.TryCreate(rest, UriKind.Absolute, out var uri) ? uri : null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("webSocketDebuggerUrl", out var urlProp) &&
+                urlProp.ValueKind == JsonValueKind.String &&
+                Uri.TryCreate(urlProp.GetString(), UriKind.Absolute, out var uri))
+                return uri;
+        }
+        catch { }
+        return null;
     }
 
-    /** Filtre la réponse Storage.getCookies : seul le cookie __session de Suno compte. */
+    private static string? TryReadSharedText(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var sr = new StreamReader(fs, Encoding.UTF8);
+            return sr.ReadToEnd();
+        }
+        catch { return null; }
+    }
+
+    private static async Task<Uri?> ProbeHttpDebuggerAsync(int port, CancellationToken ct)
+    {
+        if (port <= 0) return null;
+        foreach (var host in new[] { "127.0.0.1", "[::1]" })
+        {
+            try
+            {
+                var json = await LocalHttp.GetStringAsync($"http://{host}:{port}/json/version", ct);
+                var uri = ParseJsonVersionDebuggerUrl(json);
+                if (uri != null) return uri;
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    /** Filtre la réponse Network.getCookies : seul le cookie __session de Suno compte. */
     public static string? ExtractSession(string json)
     {
         using var doc = JsonDocument.Parse(json);
@@ -95,6 +154,7 @@ public static class BrowserLogin
         TimeSpan? poll = null)
     {
         using var ws = new ClientWebSocket();
+        ws.Options.Proxy = null;
         await ws.ConnectAsync(wsUri, ct);
         var buffer = new byte[256 * 1024];
         var nextId = 0;
@@ -212,10 +272,35 @@ public static class BrowserLogin
         try { File.Delete(PendingMarker); } catch { }
     }
 
-    /** Ferme les fenêtres de connexion orphelines (tentatives avortées, app fermée brutalement). */
+    /** Ferme les fenêtres de connexion orphelines sur notre profil dédié (jamais le Chrome personnel). */
     public static void CleanOrphanLoginWindows(int keepPid)
     {
-        if (OperatingSystem.IsWindows()) return; // ps non garanti ; orphelins rares sous Windows
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                var psCmd =
+                    "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*SunoExporter*browser-profile*' } | " +
+                    $"ForEach-Object {{ if ($_.ProcessId -ne {keepPid}) {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }} }}";
+                var psi = new ProcessStartInfo("powershell.exe")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                psi.ArgumentList.Add("-NoProfile");
+                psi.ArgumentList.Add("-NonInteractive");
+                psi.ArgumentList.Add("-WindowStyle");
+                psi.ArgumentList.Add("Hidden");
+                psi.ArgumentList.Add("-Command");
+                psi.ArgumentList.Add(psCmd);
+                using var ps = Process.Start(psi);
+                ps?.WaitForExit(5000);
+            }
+            catch { }
+            return;
+        }
         try
         {
             using var ps = Process.Start(new ProcessStartInfo("/bin/ps", "-ax -o pid=,command=")
@@ -243,11 +328,11 @@ public static class BrowserLogin
         try
         {
             using var ws = new ClientWebSocket();
+            ws.Options.Proxy = null;
             using var t = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             await ws.ConnectAsync(wsUri, t.Token);
             await ws.SendAsync(Encoding.UTF8.GetBytes("{\"id\":1,\"method\":\"Browser.close\"}"),
                 WebSocketMessageType.Text, true, t.Token);
-            // Le navigateur coupe la connexion en se fermant ; rien à attendre.
             for (int i = 0; i < 20 && ws.State == WebSocketState.Open; i++)
                 await Task.Delay(100, CancellationToken.None);
         }
@@ -269,30 +354,32 @@ public static class BrowserLogin
     {
         var browser = FindBrowser() ?? throw new SunoException(
             "Aucun navigateur pris en charge (Chrome, Edge ou Chromium) n’est installé.");
-        // Ferme toute fenêtre de connexion résiduelle sur ce profil : une seconde
-        // instance ne ferait que se fondre à la première sans exposer de port.
-        CleanOrphanLoginWindows(-1);
         var profile = ProfileDir();
         Directory.CreateDirectory(profile);
         var activePortFile = Path.Combine(profile, "DevToolsActivePort");
-        // Ferme aussi une éventuelle instance orpheline sous Windows via son DevToolsActivePort.
-        if (File.Exists(activePortFile))
+
+        // Ferme proprement une éventuelle instance précédente sur ce profil.
+        var staleText = TryReadSharedText(activePortFile);
+        if (staleText != null)
         {
-            try
-            {
-                var stale = ParseDevToolsActivePort(File.ReadAllText(activePortFile));
-                if (stale != null) await CloseBrowserAsync(stale);
-            }
-            catch { }
-            try { File.Delete(activePortFile); } catch { }
+            var stale = ParseDevToolsActivePort(staleText);
+            if (stale != null) await CloseBrowserAsync(stale);
         }
+        CleanOrphanLoginWindows(-1);
+        try { File.Delete(activePortFile); } catch { }
+
+        var debugPort = PickFreePort();
         Process? child = null;
         Uri? wsUri = null;
         try
         {
-            child = Process.Start(new ProcessStartInfo(browser, BuildArguments(profile))
-            { RedirectStandardError = true, UseShellExecute = false });
+            child = Process.Start(new ProcessStartInfo(browser, BuildArguments(profile, debugPort))
+            {
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            });
             if (child == null) throw new SunoException("Le navigateur n’a pas pu démarrer.");
+
             var stderrTask = Task.Run(async () =>
             {
                 try
@@ -300,38 +387,45 @@ public static class BrowserLogin
                     string? line;
                     while ((line = await child.StandardError.ReadLineAsync(CancellationToken.None)) != null)
                     {
-                        var parsed = ParseDevToolsLine(line);
-                        if (parsed != null) { wsUri = parsed; return; }
+                        if (wsUri == null)
+                        {
+                            var parsed = ParseDevToolsLine(line);
+                            if (parsed != null) wsUri = parsed;
+                        }
                     }
                 }
                 catch { }
             }, CancellationToken.None);
+
             using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
             {
-                while (wsUri == null && !timeout.IsCancellationRequested)
+                while (wsUri == null && !timeout.IsCancellationRequested && !ct.IsCancellationRequested)
                 {
-                    if (File.Exists(activePortFile))
+                    // 1) HTTP /json/version sur le port dédié (le plus fiable sur Windows).
+                    var fromHttp = await ProbeHttpDebuggerAsync(debugPort, timeout.Token);
+                    if (fromHttp != null) { wsUri = fromHttp; break; }
+
+                    // 2) Fichier DevToolsActivePort (ouvert en lecture partagée).
+                    var portText = TryReadSharedText(activePortFile);
+                    if (portText != null)
                     {
-                        try
-                        {
-                            var fromFile = ParseDevToolsActivePort(File.ReadAllText(activePortFile));
-                            if (fromFile != null) { wsUri = fromFile; break; }
-                        }
-                        catch { }
+                        var fromFile = ParseDevToolsActivePort(portText);
+                        if (fromFile != null) { wsUri = fromFile; break; }
                     }
-                    if (child.HasExited && stderrTask.IsCompleted) break;
-                    await Task.Delay(100, CancellationToken.None);
+
+                    await Task.Delay(150, CancellationToken.None);
                 }
             }
-            if (wsUri == null) throw new SunoException("Le navigateur n’a pas répondu à la demande de connexion.");
+            if (wsUri == null)
+                throw new SunoException("Le navigateur n’a pas répondu à la demande de connexion.");
+
             WritePendingMarker(wsUri, child.Id);
-            // Deux tentatives : si le premier flux WebSocket meurt (onglet fermé puis rouvert,
-            // micro-coupure), une reconnexion peut encore capter la session avant la fin.
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 var session = await WaitForSessionAsync(wsUri, ct);
                 if (session != null) return session;
-                if (ct.IsCancellationRequested || child.HasExited) break;
+                if (ct.IsCancellationRequested) break;
+                if (child.HasExited && await ProbeHttpDebuggerAsync(debugPort, CancellationToken.None) == null) break;
             }
             return null;
         }
@@ -344,7 +438,7 @@ public static class BrowserLogin
                 try { if (!child.HasExited) child.Kill(entireProcessTree: true); } catch { }
                 child.Dispose();
             }
-            // Le profil est conservé volontairement (mémoire de connexion Google).
+            if (OperatingSystem.IsWindows()) CleanOrphanLoginWindows(-1);
         }
     }
 }

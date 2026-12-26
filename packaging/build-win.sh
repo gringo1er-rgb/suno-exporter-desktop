@@ -17,6 +17,6 @@ fi
 
 mkdir -p "$root/out"
 LC_ALL="${LC_ALL:-en_US.UTF-8}" makensis -V2 -INPUTCHARSET UTF8 -DPUBLISH="$pub" "$here/Setup.nsi"
-name="SunoExporter-2.0.1-win64-setup.exe"
+name="SunoExporter-2.0.2-win64-setup.exe"
 mv "$here/$name" "$root/out/$name"
 printf '%s\n' "$root/out/$name"

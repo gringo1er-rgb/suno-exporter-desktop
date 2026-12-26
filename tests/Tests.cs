@@ -278,8 +278,13 @@ class Tests
         Check(BrowserLogin.ParseDevToolsActivePort("54321\n/devtools/browser/abc-123\n")?.ToString() == "ws://127.0.0.1:54321/devtools/browser/abc-123",
             "DevToolsActivePort analysé (Windows/macOS/Linux)");
         Check(BrowserLogin.ParseDevToolsActivePort("invalid") is null, "DevToolsActivePort invalide ignoré");
-        Check(!BrowserLogin.BuildArguments("/tmp/prof").Contains("AutomationControlled"),
-            "pas de flag non pris en charge AutomationControlled");
+        Check(BrowserLogin.ParseJsonVersionDebuggerUrl("""{"Browser":"Chrome/136","webSocketDebuggerUrl":"ws://127.0.0.1:54321/devtools/browser/xyz"}""")?.ToString()
+            == "ws://127.0.0.1:54321/devtools/browser/xyz", "JSON /json/version analysé");
+        var freePort = BrowserLogin.PickFreePort();
+        Check(freePort is > 1024 and <= 65535, "PickFreePort renvoie un port éphémère valide");
+        var builtArgs = BrowserLogin.BuildArguments("/tmp/prof", freePort);
+        Check(!builtArgs.Contains("AutomationControlled") && builtArgs.Contains($"--remote-debugging-port={freePort}") && builtArgs.Contains("--disable-background-mode"),
+            "arguments navigateur propres (port explicite, sans AutomationControlled, sans background-mode)");
         Check(BrowserLogin.ExtractSession("""
             {"result":{"cookies":[{"name":"other","value":"x","domain":".suno.com","secure":true},
             {"name":"__session","value":"jwt-1","domain":".suno.com","secure":true}]}}
